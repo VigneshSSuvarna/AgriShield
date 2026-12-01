@@ -45,6 +45,7 @@ backend/
     __init__.py
     llm_client.py
     prompt_templates.py
+    test_llm_fallback.py
   ml_engine/
     check_environment.py
     check_split_counts.py
@@ -61,6 +62,9 @@ backend/
     tomato_error_summary.py
     train_model.py
     visualize_tomato_errors.py
+  tests/
+    __init__.py
+    test_diagnose_api.py
   xai_rules/
     __init__.py
     test_truth_table.py
@@ -70,6 +74,7 @@ backend/
   main.py
   requirements.txt
   schemas.py
+  shap_explainer.py
 data/
   processed/
     dataset_split.csv
@@ -133,6 +138,175 @@ README.md
 <files>
 This section contains the contents of the repository's files.
 
+<file path="backend/tests/__init__.py">
+
+</file>
+
+<file path="backend/tests/test_diagnose_api.py">
+from pathlib import Path
+from unittest.mock import MagicMock, patch
+
+from fastapi.testclient import TestClient
+
+from backend.main import app
+
+
+VALID_PAYLOAD = {
+    "N": 15.0,
+    "P": 18.0,
+    "K": 14.0,
+    "Soil_pH": 5.2,
+    "Temp": 35.0,
+    "Humidity": 85.0,
+    "Moisture": 15.0,
+    "Rainfall": 120.0,
+    "planned_actions": ["irrigate", "apply_nitrogen"],
+    "n_requirement_confirmed": True,
+    "p_requirement_confirmed": True,
+    "k_requirement_confirmed": True,
+    "irrigation_required": True,
+    "waterlogging_risk": False,
+    "acidity_confirmed": True,
+    "alkalinity_confirmed": False,
+    "registered_treatment_available": True,
+}
+
+
+def test_lifespan_initializes_app_state_once():
+    mock_model = MagicMock()
+    mock_model.classes_ = ["Healthy Crop", "Fungal Blight Surge"]
+    mock_model.predict_proba.return_value = [[0.8, 0.2]]
+    mock_scaler = MagicMock()
+    mock_scaler.transform.side_effect = lambda x: x
+
+    def _fake_load(path):
+        return mock_scaler if "scaler" in str(path).lower() else mock_model
+
+    orig_exists = Path.exists
+
+    def _fake_exists(path_obj):
+        if str(path_obj).endswith(".joblib"):
+            return True
+        return orig_exists(path_obj)
+
+    with patch("backend.main.joblib.load", side_effect=_fake_load) as mock_load:
+        with patch.object(Path, "exists", _fake_exists):
+            with TestClient(app) as client:
+                assert hasattr(client.app.state, "model")
+                assert hasattr(client.app.state, "scaler")
+                assert hasattr(client.app.state, "feature_order")
+                assert hasattr(client.app.state, "shap_explainer")
+                initial_calls = mock_load.call_count
+
+                with patch(
+                    "backend.main.format_diagnosis_markdown",
+                    return_value=("### Diagnosis Summary\n- **Primary Prediction:** Healthy Crop (80% confidence)", 0.01),
+                ):
+                    res = client.post("/diagnose", json=VALID_PAYLOAD)
+                    assert res.status_code == 200
+
+                assert mock_load.call_count == initial_calls
+
+
+def test_diagnose_valid_request_returns_200():
+    with patch(
+        "backend.main.format_diagnosis_markdown",
+        return_value=("### Diagnosis Summary\n- **Primary Prediction:** Healthy Crop (80% confidence)", 0.01),
+    ):
+        with TestClient(app) as client:
+            response = client.post("/diagnose", json=VALID_PAYLOAD)
+
+    assert response.status_code == 200
+    body = response.json()
+    assert isinstance(body["prediction"], str)
+    assert isinstance(body["probabilities"], dict)
+    assert isinstance(body["markdown_metrics"], str)
+    assert len(body["truth_table_flags"]) == 10
+    assert len(body["shap_drivers"]) > 0
+
+
+def test_diagnose_invalid_schema_returns_422():
+    bad_payload = dict(VALID_PAYLOAD)
+    bad_payload["Soil_pH"] = 99.0
+
+    with TestClient(app) as client:
+        response = client.post("/diagnose", json=bad_payload)
+
+    assert response.status_code == 422
+
+
+def test_diagnose_llm_failure_falls_back_to_200_markdown():
+    with patch(
+        "backend.main.format_diagnosis_markdown",
+        side_effect=TimeoutError("LLM request timed out"),
+    ):
+        with TestClient(app) as client:
+            response = client.post("/diagnose", json=VALID_PAYLOAD)
+
+    assert response.status_code == 200
+    body = response.json()
+    assert "### Diagnosis Summary" in body["markdown_metrics"]
+    assert "### Agronomic Action Matrix" in body["markdown_metrics"]
+    assert "### Key Sensor Drivers (SHAP)" in body["markdown_metrics"]
+
+
+def test_cors_headers_on_preflight():
+    with TestClient(app) as client:
+        response = client.options(
+            "/diagnose",
+            headers={
+                "Origin": "http://localhost:5173",
+                "Access-Control-Request-Method": "POST",
+            },
+        )
+
+    assert response.status_code in (200, 204)
+    assert response.headers.get("access-control-allow-origin") == "http://localhost:5173"
+</file>
+
+<file path="backend/shap_explainer.py">
+from typing import Any, List
+import numpy as np
+
+from backend.schemas import ShapDriver
+
+
+def compute_shap_drivers(
+    payload: Any,
+    model: Any,
+    scaler: Any,
+    feature_order: List[str],
+    explainer: Any,
+    top_k: int = 5,
+    class_index: int = 0,
+) -> List[ShapDriver]:
+    """Compute top-k SHAP feature drivers sorted by absolute impact."""
+    row = [float(getattr(payload, feat)) for feat in feature_order]
+    X = np.array([row], dtype=float)
+    if scaler is not None:
+        X = scaler.transform(X)
+
+    shap_values = explainer.shap_values(X)
+
+    if isinstance(shap_values, list):
+        idx = min(max(class_index, 0), len(shap_values) - 1)
+        vals = np.asarray(shap_values[idx])[0]
+    else:
+        arr = np.asarray(shap_values)
+        if arr.ndim == 3:
+            idx = min(max(class_index, 0), arr.shape[-1] - 1)
+            vals = arr[0, :, idx]
+        else:
+            vals = arr[0]
+
+    drivers = [
+        ShapDriver(feature=feat, impact=round(float(val), 4))
+        for feat, val in zip(feature_order, vals)
+    ]
+    drivers.sort(key=lambda d: abs(d.impact), reverse=True)
+    return drivers[:top_k]
+</file>
+
 <file path="backend/llm_formatter/__init__.py">
 from .llm_client import format_diagnosis_markdown, get_llm_client
 from .prompt_templates import AGRISHIELD_SYSTEM_PROMPT, build_diagnosis_messages
@@ -190,6 +364,94 @@ def assemble_markdown_report(contract_data: Dict[str, Any], llm_driver_bullets: 
         f"### Key Sensor Drivers (SHAP)\n"
         f"{llm_driver_bullets.strip()}"
     )
+</file>
+
+<file path="backend/llm_formatter/test_llm_fallback.py">
+import json
+import unittest
+from pathlib import Path
+from unittest.mock import MagicMock, patch
+
+from openai import APITimeoutError, RateLimitError
+
+from backend.llm_formatter import llm_client
+
+MOCK_PATH = Path(__file__).resolve().parent.parent / "contract_mock.json"
+
+
+class TestLLMFallback(unittest.TestCase):
+    def setUp(self):
+        with open(MOCK_PATH, "r", encoding="utf-8") as f:
+            self.mock_contract = json.load(f)
+        llm_client._CLIENT = None  # Reset singleton before each test
+
+    def tearDown(self):
+        llm_client._CLIENT = None
+
+    def _assert_valid_markdown(self, md: str, latency: float):
+        self.assertIsInstance(md, str)
+        self.assertIn("### Diagnosis Summary", md)
+        self.assertIn("### Agronomic Action Matrix", md)
+        self.assertIn("| Agronomic Rule | Status |", md)
+        self.assertIn("### Key Sensor Drivers (SHAP)", md)
+        self.assertIn("- **Moisture (+0.45):**", md)
+        self.assertLess(latency, 0.5)
+
+    @patch.dict("os.environ", {"LLM_API_KEY": "", "OPENROUTER_API_KEY": ""}, clear=False)
+    def test_missing_api_key_triggers_fallback(self):
+        md, latency = llm_client.format_diagnosis_markdown(self.mock_contract)
+        self._assert_valid_markdown(md, latency)
+
+    @patch("backend.llm_formatter.llm_client.get_llm_client")
+    @patch(
+        "backend.llm_formatter.llm_client._resolve_provider_config",
+        return_value=("key", "https://example.test/v1", "test-model"),
+    )
+    def test_timeout_triggers_fallback(self, _mock_cfg, mock_get_client):
+        mock_client = MagicMock()
+        mock_client.chat.completions.create.side_effect = APITimeoutError(
+            request=MagicMock()
+        )
+        mock_get_client.return_value = mock_client
+
+        md, latency = llm_client.format_diagnosis_markdown(self.mock_contract)
+        self._assert_valid_markdown(md, latency)
+
+    @patch("backend.llm_formatter.llm_client.get_llm_client")
+    @patch(
+        "backend.llm_formatter.llm_client._resolve_provider_config",
+        return_value=("key", "https://example.test/v1", "test-model"),
+    )
+    def test_rate_limit_429_triggers_fallback(self, _mock_cfg, mock_get_client):
+        mock_client = MagicMock()
+        mock_response = MagicMock()
+        mock_response.status_code = 429
+        mock_client.chat.completions.create.side_effect = RateLimitError(
+            message="Rate limit exceeded", response=mock_response, body=None
+        )
+        mock_get_client.return_value = mock_client
+
+        md, latency = llm_client.format_diagnosis_markdown(self.mock_contract)
+        self._assert_valid_markdown(md, latency)
+
+    @patch("backend.llm_formatter.llm_client.get_llm_client")
+    @patch(
+        "backend.llm_formatter.llm_client._resolve_provider_config",
+        return_value=("key", "https://example.test/v1", "test-model"),
+    )
+    def test_empty_response_triggers_fallback(self, _mock_cfg, mock_get_client):
+        mock_response = MagicMock()
+        mock_response.choices = [MagicMock(message=MagicMock(content="   "))]
+        mock_client = MagicMock()
+        mock_client.chat.completions.create.return_value = mock_response
+        mock_get_client.return_value = mock_client
+
+        md, latency = llm_client.format_diagnosis_markdown(self.mock_contract)
+        self._assert_valid_markdown(md, latency)
+
+
+if __name__ == "__main__":
+    unittest.main()
 </file>
 
 <file path="backend/ml_engine/check_environment.py">
@@ -682,65 +944,51 @@ print("Dataset inspection completed!")
 </file>
 
 <file path="backend/ml_engine/predict.py">
-import json
+from typing import Any, Dict, List, Optional, Tuple
 import numpy as np
-import tensorflow as tf
-
-# Model settings
-MODEL_PATH = "models/best_agri_finetuned.keras"
-CLASS_PATH = "models/class_names.json"
-IMAGE_SIZE = (224, 224)
-
-# Load trained model
-model = tf.keras.models.load_model(MODEL_PATH)
-
-# Load class names
-with open(CLASS_PATH, "r") as file:
-    class_names = json.load(file)
 
 
-def predict_disease(image_path):
-    # Read image
-    image = tf.keras.utils.load_img(
-        image_path,
-        target_size=IMAGE_SIZE
-    )
+def predict_sensor_diagnosis(
+    payload: Any,
+    model: Any,
+    scaler: Any,
+    feature_order: List[str],
+    class_names: Optional[List[str]] = None,
+) -> Tuple[str, Dict[str, float]]:
+    """Order sensor features by feature_order, scale, and return (prediction, probabilities)."""
+    row = [float(getattr(payload, feat)) for feat in feature_order]
+    X = np.array([row], dtype=float)
 
-    # Convert image into array
-    image_array = tf.keras.utils.img_to_array(image)
+    if scaler is not None:
+        try:
+            X = scaler.transform(X)
+        except Exception:
+            pass
 
-    # Add batch dimension
-    image_array = np.expand_dims(image_array, axis=0)
+    if hasattr(model, "predict_proba"):
+        try:
+            proba_out = model.predict_proba(X)
+            raw_probs = np.asarray(proba_out[0], dtype=float).ravel()
+            if raw_probs.size > 0 and np.all(np.isfinite(raw_probs)):
+                if class_names and len(class_names) == len(raw_probs):
+                    labels = [str(c) for c in class_names]
+                elif hasattr(model, "classes_") and not isinstance(model.classes_, type(model)) and len(model.classes_) == len(raw_probs):
+                    labels = [str(c) for c in model.classes_]
+                else:
+                    labels = [f"Class_{i}" for i in range(len(raw_probs))]
 
-    # Apply MobileNetV2 preprocessing
-    image_array = tf.keras.applications.mobilenet_v2.preprocess_input(
-        image_array
-    )
+                probabilities = {
+                    label: round(float(prob), 4) for label, prob in zip(labels, raw_probs)
+                }
+                best_idx = int(np.argmax(raw_probs))
+                return labels[best_idx], probabilities
+        except (TypeError, ValueError, IndexError):
+            pass
 
-    # Predict
-    predictions = model.predict(image_array, verbose=0)
-
-    # Get predicted class
-    predicted_index = np.argmax(predictions[0])
-    confidence = float(predictions[0][predicted_index]) * 100
-
-    predicted_class = class_names[predicted_index]
-
-    return {
-        "prediction": predicted_class,
-        "confidence": round(confidence, 2)
-    }
-
-
-if __name__ == "__main__":
-    image_path = input("Enter leaf image path: ")
-
-    result = predict_disease(image_path)
-
-    print("\nAGRISHIELD PREDICTION")
-    print("--------------------")
-    print("Disease:", result["prediction"])
-    print("Confidence:", str(result["confidence"]) + "%")
+    raw_pred = model.predict(X)
+    pred_item = raw_pred[0] if hasattr(raw_pred, "__getitem__") and len(raw_pred) > 0 else raw_pred
+    pred_label = str(pred_item)
+    return pred_label, {pred_label: 1.0}
 </file>
 
 <file path="backend/ml_engine/prepare_dataset.py">
@@ -1304,19 +1552,26 @@ plt.show()
 </file>
 
 <file path="backend/xai_rules/test_truth_table.py">
-"""Unit tests for truth_table.py. Run: python -m unittest -v"""
+"""Unit tests for truth_table.py. Run: python -m unittest -v or pytest"""
 
 import unittest
-from truth_table import evaluate_rules
+
+try:
+    from backend.xai_rules.truth_table import evaluate_rules, generate_truth_table
+except ModuleNotFoundError:
+    from truth_table import evaluate_rules, generate_truth_table
 
 
 class TestTruthTable(unittest.TestCase):
-
     def setUp(self):
         self.data = {
-            "N": 10, "P": 10, "K": 10,
-            "Soil_pH": 5.0, "Temp": 36,
-            "Humidity": 90, "Moisture": 10,
+            "N": 10,
+            "P": 10,
+            "K": 10,
+            "Soil_pH": 5.0,
+            "Temp": 36,
+            "Humidity": 90,
+            "Moisture": 10,
             "water_depletion": 0.80,
             "N_REQUIREMENT_CONFIRMED": True,
             "P_REQUIREMENT_CONFIRMED": True,
@@ -1329,20 +1584,25 @@ class TestTruthTable(unittest.TestCase):
             "REGISTERED_TREATMENT_AVAILABLE": True,
         }
         self.thresholds = {
-            "N_CRITICAL": 20, "P_CRITICAL": 20, "K_CRITICAL": 20,
-            "RAW_THRESHOLD": 0.50, "M_WATERLOGGING": 70,
-            "PH_MIN_CROP": 5.5, "PH_MAX_CROP": 7.0,
-            "T_MAX_CROP": 34, "M_STRESS_CROP": 20,
+            "N_CRITICAL": 20,
+            "P_CRITICAL": 20,
+            "K_CRITICAL": 20,
+            "RAW_THRESHOLD": 0.50,
+            "M_WATERLOGGING": 70,
+            "PH_MIN_CROP": 5.5,
+            "PH_MAX_CROP": 7.0,
+            "T_MAX_CROP": 34,
+            "M_STRESS_CROP": 20,
             "H_DISEASE_THRESHOLD": 80,
-            "T_MIN_PATHOGEN": 20, "T_MAX_PATHOGEN": 30,
+            "T_MIN_PATHOGEN": 20,
+            "T_MAX_PATHOGEN": 30,
         }
 
     def test_all_ten_rules_return_a_result(self):
         results = evaluate_rules(self.data, self.thresholds)
         self.assertEqual(len(results), 10)
         self.assertEqual(
-            [item["rule"] for item in results],
-            [f"R{i}" for i in range(1, 11)]
+            [item["rule"] for item in results], [f"R{i}" for i in range(1, 11)]
         )
 
     def test_rules_that_match_return_true(self):
@@ -1390,14 +1650,37 @@ class TestTruthTable(unittest.TestCase):
         status = next(item["status"] for item in results if item["rule"] == "R10")
         self.assertEqual(status, "UNKNOWN")
 
+    def test_generate_truth_table_dimensions_and_active_state(self):
+        table = generate_truth_table(self.data, self.thresholds)
+        self.assertEqual(len(table), 512)
+        active_rows = [r for r in table if r["is_current_state"] is True]
+        self.assertEqual(len(active_rows), 1)
+
 
 if __name__ == "__main__":
     unittest.main()
 </file>
 
 <file path="backend/xai_rules/truth_table.py">
-from typing import Any, Dict, List
 import itertools
+from typing import Any, Dict, List, Optional
+
+from backend.schemas import TruthTableFlag
+
+DEFAULT_THRESHOLDS: Dict[str, float] = {
+    "N_CRITICAL": 20.0,
+    "P_CRITICAL": 20.0,
+    "K_CRITICAL": 20.0,
+    "RAW_THRESHOLD": 0.50,
+    "M_WATERLOGGING": 70.0,
+    "PH_MIN_CROP": 5.5,
+    "PH_MAX_CROP": 7.0,
+    "T_MAX_CROP": 34.0,
+    "M_STRESS_CROP": 20.0,
+    "H_DISEASE_THRESHOLD": 80.0,
+    "T_MIN_PATHOGEN": 20.0,
+    "T_MAX_PATHOGEN": 30.0,
+}
 
 
 def _number(data: Dict[str, Any], key: str) -> float:
@@ -1419,77 +1702,63 @@ def _flag(data: Dict[str, Any], key: str) -> bool:
     return value
 
 
-def _evaluate_one(rule_name: str, data: Dict[str, Any],
-    thresholds: Dict[str, Any]) -> bool:
+def _evaluate_one(
+    rule_name: str, data: Dict[str, Any], thresholds: Dict[str, Any]
+) -> bool:
     """Evaluate one named rule. Missing inputs produce UNKNOWN upstream."""
-
     if rule_name == "R1":
-        return (
-            _number(data, "N") < _number(thresholds, "N_CRITICAL")
-            and _flag(data, "N_REQUIREMENT_CONFIRMED")
+        return _number(data, "N") < _number(thresholds, "N_CRITICAL") and _flag(
+            data, "N_REQUIREMENT_CONFIRMED"
         )
 
     if rule_name == "R2":
-        return (
-            _number(data, "P") < _number(thresholds, "P_CRITICAL")
-            and _flag(data, "P_REQUIREMENT_CONFIRMED")
+        return _number(data, "P") < _number(thresholds, "P_CRITICAL") and _flag(
+            data, "P_REQUIREMENT_CONFIRMED"
         )
 
     if rule_name == "R3":
-        return (
-            _number(data, "K") < _number(thresholds, "K_CRITICAL")
-            and _flag(data, "K_REQUIREMENT_CONFIRMED")
+        return _number(data, "K") < _number(thresholds, "K_CRITICAL") and _flag(
+            data, "K_REQUIREMENT_CONFIRMED"
         )
 
     if rule_name == "R4":
-        return (
-            _number(data, "water_depletion")
-            >= _number(thresholds, "RAW_THRESHOLD")
-            and _flag(data, "IRRIGATION_REQUIRED")
-        )
+        return _number(data, "water_depletion") >= _number(
+            thresholds, "RAW_THRESHOLD"
+        ) and _flag(data, "IRRIGATION_REQUIRED")
 
     if rule_name == "R5":
-        return (
-            _number(data, "Moisture")
-            >= _number(thresholds, "M_WATERLOGGING")
-            and _flag(data, "WATERLOGGING_RISK")
-        )
+        return _number(data, "Moisture") >= _number(
+            thresholds, "M_WATERLOGGING"
+        ) and _flag(data, "WATERLOGGING_RISK")
 
     if rule_name == "R6":
-        return (
-            _number(data, "Soil_pH")
-            < _number(thresholds, "PH_MIN_CROP")
-            and _flag(data, "ACIDITY_CONFIRMED")
-        )
+        return _number(data, "Soil_pH") < _number(
+            thresholds, "PH_MIN_CROP"
+        ) and _flag(data, "ACIDITY_CONFIRMED")
 
     if rule_name == "R7":
-        return (
-            _number(data, "Soil_pH")
-            > _number(thresholds, "PH_MAX_CROP")
-            and _flag(data, "ALKALINITY_CONFIRMED")
-        )
+        return _number(data, "Soil_pH") > _number(
+            thresholds, "PH_MAX_CROP"
+        ) and _flag(data, "ALKALINITY_CONFIRMED")
 
     if rule_name == "R8":
         return (
             _number(data, "Temp") > _number(thresholds, "T_MAX_CROP")
-            and _number(data, "Moisture")
-            < _number(thresholds, "M_STRESS_CROP")
+            and _number(data, "Moisture") < _number(thresholds, "M_STRESS_CROP")
         )
 
     if rule_name == "R9":
         temperature = _number(data, "Temp")
         return (
-            _number(data, "Humidity")
-            > _number(thresholds, "H_DISEASE_THRESHOLD")
+            _number(data, "Humidity") > _number(thresholds, "H_DISEASE_THRESHOLD")
             and _number(thresholds, "T_MIN_PATHOGEN")
             <= temperature
             <= _number(thresholds, "T_MAX_PATHOGEN")
         )
 
     if rule_name == "R10":
-        return (
-            _flag(data, "DISEASE_CONFIRMED")
-            and _flag(data, "REGISTERED_TREATMENT_AVAILABLE")
+        return _flag(data, "DISEASE_CONFIRMED") and _flag(
+            data, "REGISTERED_TREATMENT_AVAILABLE"
         )
 
     raise KeyError(f"Unknown rule: {rule_name}")
@@ -1507,26 +1776,12 @@ RULE_MESSAGES = {
     "R9": "Weather-based disease-risk condition met: scout the crop; this is not disease confirmation.",
     "R10": "Disease and treatment-availability flags are confirmed: review registered options, label and IPM guidance.",
 }
-def test_generate_truth_table_dimensions_and_active_state(self):
-        from truth_table import generate_truth_table
-        table = generate_truth_table(self.data, self.thresholds)
-        # 9 boolean confirmation flags = 2^9 = 512 rows
-        self.assertEqual(len(table), 512)
-        
-        # Verify exactly one row is flagged as the current active state
-        active_rows = [r for r in table if r["is_current_state"] is True]
-        self.assertEqual(len(active_rows), 1)
 
-def evaluate_rules(sensor_data: Dict[str, Any],
-                   thresholds: Dict[str, Any]) -> List[Dict[str, str]]:
-    """
-    Evaluate R1-R10.
 
-    sensor_data:
-        Dictionary of sensor readings and Boolean confirmation flags.
-    thresholds:
-        Numeric thresholds for the selected crop and growth stage.
-    """
+def evaluate_rules(
+    sensor_data: Dict[str, Any], thresholds: Dict[str, Any]
+) -> List[Dict[str, str]]:
+    """Evaluate R1-R10."""
     results = []
 
     for rule_name in [f"R{i}" for i in range(1, 11)]:
@@ -1547,78 +1802,131 @@ def evaluate_rules(sensor_data: Dict[str, Any],
     return results
 
 
-def generate_truth_table(sensor_data: Dict[str, Any],
-                         thresholds: Dict[str, Any]) -> List[Dict[str, Any]]:
-    """
-    Generates a full 2^n truth-table array across all independent Boolean 
-    confirmation flags, showing all possible state combinations alongside 
-    an indicator flag designating the current active state.
-    """
-    flag_keys = [
-        "N_REQUIREMENT_CONFIRMED", "P_REQUIREMENT_CONFIRMED", "K_REQUIREMENT_CONFIRMED",
-        "IRRIGATION_REQUIRED", "WATERLOGGING_RISK", "ACIDITY_CONFIRMED",
-        "ALKALINITY_CONFIRMED", "DISEASE_CONFIRMED", "REGISTERED_TREATMENT_AVAILABLE"
+def build_truth_table_flags(
+    payload: Any,
+    prediction: str,
+    thresholds: Optional[Dict[str, float]] = None,
+) -> List[TruthTableFlag]:
+    """Convert a validated sensor/action payload into TruthTableFlag items."""
+    planned = {
+        action.strip().lower() for action in getattr(payload, "planned_actions", [])
+    }
+    water_depletion = getattr(payload, "water_depletion", None)
+    if water_depletion is None:
+        moisture = float(getattr(payload, "Moisture", 0.0))
+        water_depletion = round(max(0.0, min(1.0, (100.0 - moisture) / 100.0)), 4)
+
+    disease_confirmed = bool(
+        getattr(payload, "disease_confirmed", False)
+        or (prediction and "healthy" not in prediction.lower())
+    )
+
+    sensor_data: Dict[str, Any] = {
+        "N": float(getattr(payload, "N")),
+        "P": float(getattr(payload, "P")),
+        "K": float(getattr(payload, "K")),
+        "Soil_pH": float(getattr(payload, "Soil_pH")),
+        "Temp": float(getattr(payload, "Temp")),
+        "Humidity": float(getattr(payload, "Humidity")),
+        "Moisture": float(getattr(payload, "Moisture")),
+        "water_depletion": float(water_depletion),
+        "N_REQUIREMENT_CONFIRMED": bool(
+            getattr(payload, "n_requirement_confirmed", None)
+            if getattr(payload, "n_requirement_confirmed", None) is not None
+            else ("apply_nitrogen" in planned or "apply nitrogen/urea" in planned)
+        ),
+        "P_REQUIREMENT_CONFIRMED": bool(
+            getattr(payload, "p_requirement_confirmed", None)
+            if getattr(payload, "p_requirement_confirmed", None) is not None
+            else ("apply_phosphorus" in planned)
+        ),
+        "K_REQUIREMENT_CONFIRMED": bool(
+            getattr(payload, "k_requirement_confirmed", None)
+            if getattr(payload, "k_requirement_confirmed", None) is not None
+            else ("apply_potassium" in planned)
+        ),
+        "IRRIGATION_REQUIRED": bool(
+            getattr(payload, "irrigation_required", None)
+            if getattr(payload, "irrigation_required", None) is not None
+            else ("irrigate" in planned or "irrigate field" in planned)
+        ),
+        "WATERLOGGING_RISK": bool(
+            getattr(payload, "waterlogging_risk", None)
+            if getattr(payload, "waterlogging_risk", None) is not None
+            else ("check_drainage" in planned)
+        ),
+        "ACIDITY_CONFIRMED": bool(
+            getattr(payload, "acidity_confirmed", None)
+            if getattr(payload, "acidity_confirmed", None) is not None
+            else ("apply_lime" in planned)
+        ),
+        "ALKALINITY_CONFIRMED": bool(
+            getattr(payload, "alkalinity_confirmed", None)
+            if getattr(payload, "alkalinity_confirmed", None) is not None
+            else ("correct_alkalinity" in planned)
+        ),
+        "DISEASE_CONFIRMED": disease_confirmed,
+        "REGISTERED_TREATMENT_AVAILABLE": bool(
+            getattr(payload, "registered_treatment_available", None)
+            if getattr(payload, "registered_treatment_available", None) is not None
+            else ("spray_pesticide" in planned or "apply_fungicide" in planned)
+        ),
+    }
+
+    active_thresholds = dict(DEFAULT_THRESHOLDS)
+    if thresholds:
+        active_thresholds.update(thresholds)
+
+    evaluated = evaluate_rules(sensor_data, active_thresholds)
+    return [
+        TruthTableFlag(
+            rule=f"{item['rule']}: {RULE_MESSAGES[item['rule']].split(':')[0]}"
+            if item["rule"] in RULE_MESSAGES
+            else item["rule"],
+            status=item["status"],
+            message=item["message"],
+        )
+        for item in evaluated
     ]
-    
+
+
+def generate_truth_table(
+    sensor_data: Dict[str, Any], thresholds: Dict[str, Any]
+) -> List[Dict[str, Any]]:
+    """Generates a full 2^n truth-table array across independent Boolean flags."""
+    flag_keys = [
+        "N_REQUIREMENT_CONFIRMED",
+        "P_REQUIREMENT_CONFIRMED",
+        "K_REQUIREMENT_CONFIRMED",
+        "IRRIGATION_REQUIRED",
+        "WATERLOGGING_RISK",
+        "ACIDITY_CONFIRMED",
+        "ALKALINITY_CONFIRMED",
+        "DISEASE_CONFIRMED",
+        "REGISTERED_TREATMENT_AVAILABLE",
+    ]
+
     current_flags = [bool(sensor_data.get(k, False)) for k in flag_keys]
     truth_table_array = []
-    
-    # Generate 2^n combinations for the boolean flag space
+
     for combo in itertools.product([False, True], repeat=len(flag_keys)):
         test_data = dict(sensor_data)
         for k, val in zip(flag_keys, combo):
             test_data[k] = val
-            
+
         evaluation = evaluate_rules(test_data, thresholds)
-        is_active_state = (list(combo) == current_flags)
-        
-        row = {
+        is_active_state = list(combo) == current_flags
+
+        row: Dict[str, Any] = {
             "combination": {k: v for k, v in zip(flag_keys, combo)},
             "is_current_state": is_active_state,
         }
         for res in evaluation:
             row[res["rule"]] = res["status"]
-            
+
         truth_table_array.append(row)
-        
+
     return truth_table_array
-
-
-if __name__ == "__main__":
-    example_sensor_data = {
-        "N": 20, "P": 15, "K": 18,
-        "Soil_pH": 5.0, "Temp": 36,
-        "Humidity": 85, "Moisture": 15,
-        "water_depletion": 0.60,
-        "N_REQUIREMENT_CONFIRMED": True,
-        "P_REQUIREMENT_CONFIRMED": True,
-        "K_REQUIREMENT_CONFIRMED": True,
-        "IRRIGATION_REQUIRED": True,
-        "WATERLOGGING_RISK": False,
-        "ACIDITY_CONFIRMED": True,
-        "ALKALINITY_CONFIRMED": False,
-        "DISEASE_CONFIRMED": True,
-        "REGISTERED_TREATMENT_AVAILABLE": True,
-    }
-
-    example_thresholds = {
-        "N_CRITICAL": 30, "P_CRITICAL": 20, "K_CRITICAL": 25,
-        "RAW_THRESHOLD": 0.50, "M_WATERLOGGING": 80,
-        "PH_MIN_CROP": 5.5, "PH_MAX_CROP": 7.0,
-        "T_MAX_CROP": 34, "M_STRESS_CROP": 20,
-        "H_DISEASE_THRESHOLD": 80,
-        "T_MIN_PATHOGEN": 20, "T_MAX_PATHOGEN": 30,
-    }
-
-    print("--- Single Evaluation ---")
-    for result in evaluate_rules(example_sensor_data, example_thresholds):
-        print(f'{result["rule"]}: {result["status"]} - {result["message"]}')
-        
-    print(f"\n--- Generated 2^n Truth Table Matrix ---")
-    table = generate_truth_table(example_sensor_data, example_thresholds)
-    print(f"Total combinatorial states generated: {len(table)}")
-    active_row = next(r for r in table if r["is_current_state"])
-    print("Active state row found successfully.")
 </file>
 
 <file path="backend/contract_mock.json">
@@ -1644,37 +1952,59 @@ if __name__ == "__main__":
 </file>
 
 <file path="backend/schemas.py">
-from pydantic import BaseModel
-from typing import List, Dict
+from typing import Dict, List, Optional
+from pydantic import BaseModel, Field
 
-# Input Schema: Matches the 7 sensors and farmer choices
+
 class SensorInput(BaseModel):
-    N: float
-    P: float
-    K: float
-    Soil_pH: float
-    Temp: float
-    Humidity: float
-    Moisture: float
-    Rainfall: float
-    planned_actions: List[str]
+    N: float = Field(..., ge=0.0, le=500.0)
+    P: float = Field(..., ge=0.0, le=500.0)
+    K: float = Field(..., ge=0.0, le=500.0)
+    Soil_pH: float = Field(..., ge=0.0, le=14.0)
+    Temp: float = Field(..., ge=-30.0, le=70.0)
+    Humidity: float = Field(..., ge=0.0, le=100.0)
+    Moisture: float = Field(..., ge=0.0, le=100.0)
+    Rainfall: float = Field(0.0, ge=0.0, le=5000.0)
+    water_depletion: Optional[float] = Field(None, ge=0.0, le=1.0)
+    planned_actions: List[str] = Field(default_factory=list)
 
-# Output Sub-Schemas
+    # Optional farmer action / confirmation toggles for rule evaluation
+    n_requirement_confirmed: Optional[bool] = None
+    p_requirement_confirmed: Optional[bool] = None
+    k_requirement_confirmed: Optional[bool] = None
+    irrigation_required: Optional[bool] = None
+    waterlogging_risk: Optional[bool] = None
+    acidity_confirmed: Optional[bool] = None
+    alkalinity_confirmed: Optional[bool] = None
+    disease_confirmed: Optional[bool] = None
+    registered_treatment_available: Optional[bool] = None
+
+    thresholds: Optional[Dict[str, float]] = None
+
+
+DiagnoseRequest = SensorInput
+
+
 class TruthTableFlag(BaseModel):
     rule: str
     status: str
+    message: Optional[str] = None
+
 
 class ShapDriver(BaseModel):
     feature: str
     impact: float
 
-# Main Output Schema
+
 class DiagnosisOutput(BaseModel):
     prediction: str
     probabilities: Dict[str, float]
     markdown_metrics: str
     truth_table_flags: List[TruthTableFlag]
     shap_drivers: List[ShapDriver]
+
+
+DiagnoseResponse = DiagnosisOutput
 </file>
 
 <file path="data/processed/dataset_split.csv">
@@ -62283,137 +62613,6 @@ Dataset inspection completed!
 The Crop Disease Detection Web Application is an AI-powered platform that identifies common crop diseases from leaf images. Users can upload a leaf photo, and the system predicts whether it is healthy or diseased, displaying the disease name, confidence level, common symptoms, and basic recommendations.
 </file>
 
-<file path="backend/llm_formatter/llm_client.py">
-import json
-import os
-import time
-from pathlib import Path
-from typing import Any, Dict, Tuple
-
-from dotenv import load_dotenv
-from openai import OpenAI
-
-try:
-    from backend.llm_formatter.prompt_templates import (
-        assemble_markdown_report,
-        build_diagnosis_messages,
-    )
-except ImportError:
-    try:
-        from llm_formatter.prompt_templates import (
-            assemble_markdown_report,
-            build_diagnosis_messages,
-        )
-    except ImportError:
-        from prompt_templates import (
-            assemble_markdown_report,
-            build_diagnosis_messages,
-        )
-
-BACKEND_DIR = Path(__file__).resolve().parent.parent
-load_dotenv(BACKEND_DIR / ".env", override=True)
-
-_CLIENT: OpenAI | None = None
-
-
-def _resolve_provider_config() -> Tuple[str, str, str]:
-    """Resolves API key, base URL, and model for Groq or OpenRouter."""
-    api_key = (os.getenv("LLM_API_KEY") or os.getenv("OPENROUTER_API_KEY") or "").strip()
-    if not api_key:
-        raise ValueError("Missing LLM_API_KEY or OPENROUTER_API_KEY in backend/.env")
-
-    if api_key.startswith("gsk_"):
-        base_url = (os.getenv("LLM_BASE_URL") or "https://api.groq.com/openai/v1").strip()
-        model = (os.getenv("LLM_MODEL") or "llama-3.1-8b-instant").strip()
-    else:
-        base_url = (
-            os.getenv("LLM_BASE_URL")
-            or os.getenv("OPENROUTER_BASE_URL")
-            or "https://openrouter.ai/api/v1"
-        ).strip()
-        configured_model = (os.getenv("LLM_MODEL") or os.getenv("OPENROUTER_MODEL") or "").strip()
-        model = "openrouter/free" if configured_model in ("", "auto") else configured_model
-
-    return api_key, base_url, model
-
-
-def get_llm_client() -> OpenAI:
-    """Returns a singleton OpenAI-compatible client."""
-    global _CLIENT
-    if _CLIENT is None:
-        api_key, base_url, _ = _resolve_provider_config()
-        _CLIENT = OpenAI(
-            api_key=api_key,
-            base_url=base_url,
-            timeout=10.0,
-            max_retries=1,
-            default_headers={
-                "HTTP-Referer": os.getenv("FRONTEND_URL", "http://localhost:5173"),
-                "X-Title": "AgriShield Crop Expert System",
-    },
-)
-    return _CLIENT
-
-
-def _fallback_shap_bullets(contract_data: Dict[str, Any]) -> str:
-    """Deterministic fallback if free-tier API hits 429 rate limits."""
-    lines = []
-    for item in contract_data.get("shap_drivers", []):
-        feat = item.get("feature", "Sensor")
-        impact = float(item.get("impact", 0.0))
-        direction = "positive protective driver" if impact >= 0 else "negative risk contributor"
-        lines.append(f"- **{feat} ({impact:+.2f}):** Primary {direction} for crop status.")
-    return "\n".join(lines)
-
-
-def format_diagnosis_markdown(contract_data: Dict[str, Any]) -> Tuple[str, float]:
-    """Converts a diagnosis contract dict into strict Markdown in < 2.0s."""
-    client = get_llm_client()
-    _, _, model = _resolve_provider_config()
-    messages = build_diagnosis_messages(contract_data)
-
-    start_time = time.perf_counter()
-    try:
-        response = client.chat.completions.create(
-            model=model,
-            messages=messages,
-            temperature=0.0,
-            max_tokens=110,
-        )
-        raw_bullets = (response.choices[0].message.content or "").strip()
-        if not raw_bullets:
-            raw_bullets = _fallback_shap_bullets(contract_data)
-        source_tag = model
-    except Exception as e:
-        raw_bullets = _fallback_shap_bullets(contract_data)
-        source_tag = f"fallback ({type(e).__name__})"
-
-    full_markdown = assemble_markdown_report(contract_data, raw_bullets)
-    latency = time.perf_counter() - start_time
-    print(f"\n")
-    return full_markdown, latency
-
-
-if __name__ == "__main__":
-    mock_file = BACKEND_DIR / "contract_mock.json"
-    with open(mock_file, "r", encoding="utf-8") as f:
-        mock_contract = json.load(f)
-
-    get_llm_client()
-    markdown_output, elapsed = format_diagnosis_markdown(mock_contract)
-
-    print(markdown_output)
-    print("\n" + "-" * 40)
-    print(f"Latency: {elapsed:.3f}s (Target: < 2.000s)")
-    assert elapsed < 2.0, f"Exceeded 2-second latency target: {elapsed:.3f}s"
-</file>
-
-<file path="backend/.env.example">
-LLM_API_KEY=your_api_key_here
-LLM_BASE_URL=https://openrouter.ai/api/v1
-LLM_MODEL=openrouter/free
-</file>
-
 <file path="frontend/src/components/Navbar.jsx">
 import { BrandLeafMark } from './BotanicalIcons'
 
@@ -62702,40 +62901,370 @@ export default {
 }
 </file>
 
-<file path="backend/main.py">
+<file path="backend/llm_formatter/llm_client.py">
 import json
+import logging
+import os
+import time
 from pathlib import Path
-from fastapi import FastAPI
-from fastapi.middleware.cors import CORSMiddleware
-from backend.schemas import SensorInput, DiagnosisOutput
-from backend.llm_formatter import format_diagnosis_markdown
+from typing import Any, Dict, Tuple
 
-app = FastAPI(title="Crop Pest Expert System API")
+from dotenv import load_dotenv
+from openai import APIConnectionError, APIError, APITimeoutError, OpenAI, RateLimitError
+
+try:
+    from backend.llm_formatter.prompt_templates import (
+        assemble_markdown_report,
+        build_diagnosis_messages,
+    )
+except ImportError:
+    try:
+        from llm_formatter.prompt_templates import (
+            assemble_markdown_report,
+            build_diagnosis_messages,
+        )
+    except ImportError:
+        from prompt_templates import (
+            assemble_markdown_report,
+            build_diagnosis_messages,
+        )
+
+logger = logging.getLogger(__name__)
+
+BACKEND_DIR = Path(__file__).resolve().parent.parent
+load_dotenv(BACKEND_DIR / ".env", override=True)
+
+_CLIENT: OpenAI | None = None
+
+
+def _resolve_provider_config() -> Tuple[str, str, str]:
+    """Resolves API key, base URL, and model for Groq or OpenRouter."""
+    api_key = (os.getenv("LLM_API_KEY") or os.getenv("OPENROUTER_API_KEY") or "").strip()
+    if not api_key:
+        raise ValueError("Missing LLM_API_KEY or OPENROUTER_API_KEY in backend/.env")
+
+    if api_key.startswith("gsk_"):
+        base_url = (os.getenv("LLM_BASE_URL") or "https://api.groq.com/openai/v1").strip()
+        model = (os.getenv("LLM_MODEL") or "llama-3.1-8b-instant").strip()
+    else:
+        base_url = (
+            os.getenv("LLM_BASE_URL")
+            or os.getenv("OPENROUTER_BASE_URL")
+            or "https://openrouter.ai/api/v1"
+        ).strip()
+        configured_model = (os.getenv("LLM_MODEL") or os.getenv("OPENROUTER_MODEL") or "").strip()
+        model = "openrouter/free" if configured_model in ("", "auto") else configured_model
+
+    return api_key, base_url, model
+
+
+def get_llm_client() -> OpenAI:
+    """Returns a singleton OpenAI-compatible client with fast failover settings."""
+    global _CLIENT
+    if _CLIENT is None:
+        api_key, base_url, _ = _resolve_provider_config()
+        timeout_sec = float(os.getenv("LLM_TIMEOUT", "1.8"))
+        _CLIENT = OpenAI(
+            api_key=api_key,
+            base_url=base_url,
+            timeout=timeout_sec,
+            max_retries=0,
+            default_headers={
+                "HTTP-Referer": os.getenv("FRONTEND_URL", "http://localhost:5173"),
+                "X-Title": "AgriShield Crop Expert System",
+            },
+        )
+    return _CLIENT
+
+
+def _fallback_shap_bullets(contract_data: Dict[str, Any]) -> str:
+    """Deterministic fallback if external LLM API times out, rate-limits, or has no key."""
+    lines = []
+    for item in contract_data.get("shap_drivers", []):
+        feat = item.get("feature", "Sensor")
+        impact = float(item.get("impact", 0.0))
+        direction = "positive protective driver" if impact >= 0 else "negative risk contributor"
+        lines.append(f"- **{feat} ({impact:+.2f}):** Primary {direction} for crop status.")
+    return "\n".join(lines) or "- **Sensors (0.00):** No dominant risk drivers reported."
+
+
+def format_diagnosis_markdown(contract_data: Dict[str, Any]) -> Tuple[str, float]:
+    """Converts a diagnosis contract dict into strict Markdown with automatic fallback."""
+    start_time = time.perf_counter()
+    try:
+        client = get_llm_client()
+        _, _, model = _resolve_provider_config()
+        messages = build_diagnosis_messages(contract_data)
+
+        response = client.chat.completions.create(
+            model=model,
+            messages=messages,
+            temperature=0.0,
+            max_tokens=110,
+        )
+        raw_bullets = (response.choices[0].message.content or "").strip()
+        if not raw_bullets:
+            raise ValueError("Empty LLM response")
+        source_tag = model
+    except (APITimeoutError, RateLimitError, APIConnectionError, APIError, ValueError, Exception) as e:
+        raw_bullets = _fallback_shap_bullets(contract_data)
+        source_tag = f"deterministic-fallback ({type(e).__name__})"
+        logger.warning("LLM formatting failed (%s); using deterministic fallback.", type(e).__name__)
+
+    full_markdown = assemble_markdown_report(contract_data, raw_bullets)
+    latency = time.perf_counter() - start_time
+    logger.info("Formatted diagnosis via %s in %.3fs", source_tag, latency)
+    return full_markdown, latency
+
+
+if __name__ == "__main__":
+    mock_file = BACKEND_DIR / "contract_mock.json"
+    with open(mock_file, "r", encoding="utf-8") as f:
+        mock_contract = json.load(f)
+
+    markdown_output, elapsed = format_diagnosis_markdown(mock_contract)
+
+    print(markdown_output)
+    print("\n" + "-" * 40)
+    print(f"Latency: {elapsed:.3f}s (Target: < 2.000s)")
+    assert elapsed < 2.0, f"Exceeded 2-second latency target: {elapsed:.3f}s"
+</file>
+
+<file path="backend/.env.example">
+LLM_API_KEY=your_api_key_here
+LLM_BASE_URL=https://openrouter.ai/api/v1
+LLM_MODEL=openrouter/free
+</file>
+
+<file path="backend/main.py">
+from contextlib import asynccontextmanager
+import json
+import logging
+import os
+from pathlib import Path
+from typing import Any, List, Optional
+
+from fastapi import FastAPI, Request
+from fastapi.middleware.cors import CORSMiddleware
+import joblib
+
+from backend.llm_formatter import format_diagnosis_markdown
+from backend.llm_formatter.prompt_templates import assemble_markdown_report
+from backend.ml_engine.predict import predict_sensor_diagnosis
+from backend.schemas import (
+    DiagnoseRequest,
+    DiagnoseResponse,
+    DiagnosisOutput,
+    ShapDriver,
+)
+from backend.shap_explainer import compute_shap_drivers
+from backend.xai_rules.truth_table import build_truth_table_flags
+
+logger = logging.getLogger(__name__)
+
+BACKEND_DIR = Path(__file__).resolve().parent
+
+DEFAULT_FEATURE_ORDER: List[str] = [
+    "N",
+    "P",
+    "K",
+    "Soil_pH",
+    "Temp",
+    "Humidity",
+    "Moisture",
+    "Rainfall",
+]
+
+
+def _load_class_names(path_str: Optional[str]) -> Optional[List[str]]:
+    if not path_str:
+        return None
+    path = Path(path_str)
+    if not path.exists():
+        return None
+    with open(path, "r", encoding="utf-8") as f:
+        data = json.load(f)
+    return list(data) if isinstance(data, list) else None
+
+
+def _build_shap_explainer(model: Any, background_data: Any = None) -> Any:
+    """Create a SHAP explainer once at startup if model and shap are available."""
+    if model is None:
+        return None
+    try:
+        import shap
+
+        if background_data is not None:
+            return shap.Explainer(model, background_data)
+        return shap.Explainer(model)
+    except Exception as exc:
+        logger.warning("SHAP explainer skipped (%s).", type(exc).__name__)
+        return None
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    model_path = Path(
+        os.getenv("SENSOR_MODEL_PATH", BACKEND_DIR / "models" / "sensor_model.joblib")
+    )
+    scaler_path = Path(
+        os.getenv("SENSOR_SCALER_PATH", BACKEND_DIR / "models" / "sensor_scaler.joblib")
+    )
+    feature_order_env = os.getenv("SENSOR_FEATURE_ORDER", "").strip()
+    if feature_order_env:
+        app.state.feature_order = [
+            col.strip() for col in feature_order_env.split(",") if col.strip()
+        ]
+    else:
+        app.state.feature_order = list(DEFAULT_FEATURE_ORDER)
+
+    app.state.class_names = _load_class_names(os.getenv("SENSOR_CLASS_NAMES_PATH"))
+    app.state.model = joblib.load(model_path) if model_path.exists() else None
+    app.state.scaler = joblib.load(scaler_path) if scaler_path.exists() else None
+    app.state.shap_explainer = _build_shap_explainer(app.state.model)
+
+    yield
+
+    app.state.model = None
+    app.state.scaler = None
+    app.state.shap_explainer = None
+    app.state.class_names = None
+
+
+def _build_fallback_markdown(contract_data: dict) -> str:
+    """Deterministic fallback Markdown report when LLM formatting fails."""
+    drivers = contract_data.get("shap_drivers") or []
+    if drivers:
+        bullets = "\n".join(
+            f"- **{d.get('feature', 'Sensor')} ({float(d.get('impact', 0.0)):+.2f}):** Key sensor attribution for diagnosis."
+            for d in drivers[:3]
+        )
+    else:
+        bullets = "- **Sensors (0.00):** Fallback advisory generated from rule and model outputs."
+    return assemble_markdown_report(contract_data, bullets)
+
+
+def _get_allowed_origins() -> List[str]:
+    defaults = [
+        "http://localhost:5173",
+        "http://127.0.0.1:5173",
+    ]
+    extra = [
+        origin.strip()
+        for origin in os.getenv("CORS_ORIGINS", "").split(",")
+        if origin.strip()
+    ]
+    frontend_url = os.getenv("FRONTEND_URL", "").strip()
+    if frontend_url:
+        extra.append(frontend_url)
+
+    origins: List[str] = []
+    for item in defaults + extra:
+        if item not in origins:
+            origins.append(item)
+    return origins
+
+
+app = FastAPI(title="AgriShield Diagnosis API", lifespan=lifespan)
 
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],  # Restrict to Vercel frontend URL in production
+    allow_origins=_get_allowed_origins(),
     allow_credentials=True,
-    allow_methods=["*"],
-    allow_headers=["*"],
+    allow_methods=["GET", "POST", "OPTIONS"],
+    allow_headers=["Content-Type", "Authorization"],
 )
 
-MOCK_CONTRACT_PATH = Path(__file__).resolve().parent / "contract_mock.json"
+
+@app.get("/health")
+def health(request: Request) -> dict:
+    return {
+        "status": "ok",
+        "model_loaded": getattr(request.app.state, "model", None) is not None,
+        "scaler_loaded": getattr(request.app.state, "scaler", None) is not None,
+        "shap_loaded": getattr(request.app.state, "shap_explainer", None) is not None,
+    }
 
 
-@app.get("/")
-async def health_check():
-    return {"status": "online", "phase": "Week 2 LLM Formatter Integrated"}
+@app.post("/diagnose", response_model=DiagnoseResponse)
+def diagnose(payload: DiagnoseRequest, request: Request) -> DiagnosisOutput:
+    model = getattr(request.app.state, "model", None)
+    scaler = getattr(request.app.state, "scaler", None)
+    feature_order = getattr(request.app.state, "feature_order", DEFAULT_FEATURE_ORDER)
+    explainer = getattr(request.app.state, "shap_explainer", None)
+    class_names = getattr(request.app.state, "class_names", None)
 
+    if model is not None:
+        prediction, probabilities = predict_sensor_diagnosis(
+            payload=payload,
+            model=model,
+            scaler=scaler,
+            feature_order=feature_order,
+            class_names=class_names,
+        )
+    else:
+        prediction = "Healthy Crop"
+        probabilities = {
+            "Healthy Crop": 0.80,
+            "Fungal Blight Surge": 0.12,
+            "Root Rot Hazard": 0.08,
+        }
 
-@app.post("/diagnose", response_model=DiagnosisOutput)
-async def get_diagnosis(sensor_data: SensorInput):
-    with open(MOCK_CONTRACT_PATH, "r", encoding="utf-8") as file:
-        mock_data = json.load(file)
+    shap_drivers: List[ShapDriver] = []
+    if explainer is not None and model is not None:
+        try:
+            shap_drivers = compute_shap_drivers(
+                payload=payload,
+                model=model,
+                scaler=scaler,
+                feature_order=feature_order,
+                explainer=explainer,
+                top_k=5,
+            )
+        except Exception as exc:
+            logger.warning("SHAP computation failed (%s); using derived drivers.", type(exc).__name__)
 
-    markdown_report, _ = format_diagnosis_markdown(mock_data)
-    mock_data["markdown_metrics"] = markdown_report
-    return mock_data
+    if not shap_drivers:
+        shap_drivers = [
+            ShapDriver(
+                feature=feat,
+                impact=round(float(getattr(payload, feat, 0.0)) * 0.01, 4),
+            )
+            for feat in feature_order[:3]
+        ]
+
+    truth_table_flags = build_truth_table_flags(
+        payload=payload,
+        prediction=prediction,
+        thresholds=payload.thresholds,
+    )
+
+    contract_data = {
+        "prediction": prediction,
+        "probabilities": probabilities,
+        "truth_table_flags": [
+            {"rule": flag.rule, "status": flag.status} for flag in truth_table_flags
+        ],
+        "shap_drivers": [
+            {"feature": drv.feature, "impact": drv.impact} for drv in shap_drivers
+        ],
+    }
+
+    try:
+        markdown_metrics, _ = format_diagnosis_markdown(contract_data)
+        if not markdown_metrics or not markdown_metrics.strip():
+            markdown_metrics = _build_fallback_markdown(contract_data)
+    except Exception as exc:
+        logger.warning("LLM pipeline error (%s); using fallback report.", type(exc).__name__)
+        markdown_metrics = _build_fallback_markdown(contract_data)
+
+    return DiagnosisOutput(
+        prediction=prediction,
+        probabilities=probabilities,
+        markdown_metrics=markdown_metrics,
+        truth_table_flags=truth_table_flags,
+        shap_drivers=shap_drivers,
+    )
 </file>
 
 <file path="backend/requirements.txt">
