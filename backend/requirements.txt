@@ -12,3 +12,5 @@ joblib==1.6.0
 xgboost==3.4.1
 lightgbm==4.7.0
 optuna==5.1.0
+
+pillow>=10.0.0
