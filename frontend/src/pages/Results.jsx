@@ -1,6 +1,6 @@
+import GradCamPanel from '../components/GradCamPanel'
 import { useEffect, useRef } from 'react'
 import { diseases } from '../data/diseases'
-import TruthTableCard from '../components/TruthTableCard'
 import MarkdownReport from '../components/MarkdownReport'
 
 function Results({
@@ -88,19 +88,7 @@ function Results({
     ? result.recommendations
     : disease?.management || []
 
-  // Actual backend verification, if supplied
-  const verification = isDemo
-    ? 'Not performed - demonstration'
-    : result.verification_status ||
-      result.logic_status ||
-      result.verification ||
-      'Not available from backend'
 
-  // Optional backend logic flags
-  const logicFlags =
-    !isDemo && Array.isArray(result.truth_table_flags)
-      ? result.truth_table_flags
-      : []
 
   // Format information as Markdown
   const symptomsMarkdown =
@@ -149,10 +137,6 @@ ${cause}
 ## Management Recommendations
 
 ${recommendationsMarkdown}
-
-## Logic Verification
-
-${verification}
 `
 
   // Use backend Markdown when available
@@ -177,8 +161,8 @@ ${verification}
         </h1>
 
         <p className="mt-2.5 max-w-2xl text-base text-ink-muted">
-          View the predicted crop condition, symptoms,
-          recommendations and logical rule information.
+         View the predicted crop condition, confidence,
+symptoms and management recommendations.
         </p>
       </div>
 
@@ -301,7 +285,17 @@ ${verification}
 
       </section>
 
-      {/* Symptoms and Management Recommendations */}
+
+      <GradCamPanel
+  image={image}
+  heatmap={
+    isDemo
+      ? null
+      : result.heatmap ?? result.image_analysis?.heatmap ?? null
+  }
+  isDemo={isDemo}
+/>
+{/* Symptoms and Management Recommendations */}
       <section className="mt-8 grid gap-6 md:grid-cols-2">
 
         <article className="rounded-lg border border-rule bg-card p-5 sm:p-7">
@@ -363,13 +357,6 @@ ${verification}
         </p>
 
       </section>
-
-      {/* Interactive truth table component */}
-      <TruthTableCard
-        initialDiseaseDetected={status === 'Diseased'}
-        verificationStatus={verification}
-        flags={logicFlags}
-      />
 
       {/* Markdown report component */}
       <MarkdownReport

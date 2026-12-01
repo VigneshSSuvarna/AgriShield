@@ -38,7 +38,12 @@ export async function predictLeafDisease(imageFile) {
     )
 
     // Return the prediction data
-    return response.data
+    const data = response.data
+
+return data?.image_analysis &&
+  typeof data.image_analysis === 'object'
+  ? { ...data, ...data.image_analysis }
+  : data
 
   } catch (error) {
 
