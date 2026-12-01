@@ -1,3 +1,6 @@
+import hashlib
+import importlib.metadata
+import sys
 from pathlib import Path
 from typing import Any
 
@@ -21,6 +24,7 @@ MODEL_ROOT = ROOT / "models" / "ensemble"
 RANDOM_STATE = 42
 TEST_SIZE = 0.2
 CV_SPLITS = 3
+CONTRACT_VERSION = "1.0.0"
 
 CROP_FEATURES = [
     "nitrogen_mgkg",
@@ -260,6 +264,54 @@ def task_model_dir(task: str) -> Path:
     if task not in TASK_SOURCES:
         raise ValueError(f"Unknown task {task!r}; choose one of {tuple(TASK_SOURCES)}.")
     return MODEL_ROOT / task
+
+
+def sha256_file(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as file:
+        for chunk in iter(lambda: file.read(1024 * 1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def training_feature_statistics(X_train: pd.DataFrame) -> dict[str, dict[str, float]]:
+    statistics = {}
+    for column in X_train.columns:
+        values = pd.to_numeric(X_train[column], errors="coerce").dropna().to_numpy()
+        if values.size == 0:
+            raise ValueError(
+                f"Feature {column!r} has no non-missing values in training data."
+            )
+        percentiles = np.percentile(values, [1, 99])
+        statistics[column] = {
+            "minimum": float(np.min(values)),
+            "maximum": float(np.max(values)),
+            "percentile_01": float(percentiles[0]),
+            "percentile_99": float(percentiles[1]),
+            "median": float(np.median(values)),
+            "mean": float(np.mean(values)),
+            "standard_deviation": float(np.std(values)),
+        }
+    return statistics
+
+
+def runtime_versions() -> dict[str, Any]:
+    packages = (
+        "numpy",
+        "pandas",
+        "scikit-learn",
+        "imbalanced-learn",
+        "joblib",
+        "xgboost",
+        "lightgbm",
+        "optuna",
+    )
+    return {
+        "python": sys.version.split()[0],
+        "packages": {
+            package: importlib.metadata.version(package) for package in packages
+        },
+    }
 
 
 def json_safe(value: Any) -> Any:

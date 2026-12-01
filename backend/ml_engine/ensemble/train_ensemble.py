@@ -14,13 +14,22 @@ from sklearn.metrics import (
 from sklearn.pipeline import Pipeline
 
 from .common import (
+    CONTRACT_VERSION,
+    CV_SPLITS,
+    DATA_PATH,
     MODEL_NAMES,
+    RANDOM_STATE,
+    TASK_SOURCES,
+    TEST_SIZE,
     build_preprocessor,
     build_soft_voting,
     json_safe,
     load_task_data,
+    runtime_versions,
+    sha256_file,
     split_data,
     task_model_dir,
+    training_feature_statistics,
 )
 
 
@@ -84,10 +93,8 @@ def train_task(task: str) -> None:
             f"Each training class needs at least two examples for SMOTE; "
             f"smallest class has {min_class_count}."
         )
-    smote = SMOTE(
-        random_state=42,
-        k_neighbors=min(5, min_class_count - 1),
-    )
+    smote_k_neighbors = min(5, min_class_count - 1)
+    smote = SMOTE(random_state=RANDOM_STATE, k_neighbors=smote_k_neighbors)
     X_resampled, y_resampled = smote.fit_resample(
         X_train_transformed, y_train
     )
@@ -121,6 +128,7 @@ def train_task(task: str) -> None:
         model_dir / "scaler.joblib",
     )
     report = {
+        "artifact_version": CONTRACT_VERSION,
         "task": task,
         "target": "crop label" if task == "crop_recommendation" else "pest name",
         "features": feature_columns,
@@ -135,6 +143,55 @@ def train_task(task: str) -> None:
         "w", encoding="utf-8"
     ) as file:
         json.dump(json_safe(report), file, indent=2)
+
+    artifact_files = [
+        model_dir / "ensemble_model.joblib",
+        model_dir / "scaler.joblib",
+        model_dir / "best_parameters.json",
+        model_dir / "evaluation_report.json",
+        *sorted(model_dir.glob("*_optuna_trials.csv")),
+    ]
+    manifest = {
+        "contract_version": CONTRACT_VERSION,
+        "task": task,
+        "target": report["target"],
+        "source": TASK_SOURCES[task],
+        "dataset": {
+            "path": "data/processed/processed_crop_pest.csv",
+            "sha256": sha256_file(DATA_PATH),
+            "task_rows": int(len(X)),
+        },
+        "feature_order": feature_columns,
+        "class_mapping": {
+            str(index): label for index, label in enumerate(class_labels)
+        },
+        "preprocessing": {
+            "imputer": "SimpleImputer(strategy='median')",
+            "scaler": "StandardScaler",
+            "smote": {
+                "random_state": RANDOM_STATE,
+                "k_neighbors": smote_k_neighbors,
+                "applied_to": "training data only",
+            },
+        },
+        "training": {
+            "random_state": RANDOM_STATE,
+            "test_size": TEST_SIZE,
+            "cross_validation_folds": CV_SPLITS,
+            "optimization_metric": "f1_macro",
+            "train_rows_before_smote": int(len(y_train)),
+            "train_rows_after_smote": int(len(y_resampled)),
+            "feature_statistics": training_feature_statistics(X_train),
+        },
+        "runtime_versions": runtime_versions(),
+        "artifacts": {
+            path.name: sha256_file(path) for path in artifact_files
+        },
+    }
+    with (model_dir / "artifact_manifest.json").open(
+        "w", encoding="utf-8"
+    ) as file:
+        json.dump(json_safe(manifest), file, indent=2)
 
     print(f"Trained {task}; test rows: {len(y_test)}", flush=True)
     for model_name, model_metrics in metrics.items():

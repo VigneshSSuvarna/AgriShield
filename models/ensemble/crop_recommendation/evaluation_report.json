@@ -1,4 +1,5 @@
 {
+  "artifact_version": "1.0.0",
   "task": "crop_recommendation",
   "target": "crop label",
   "features": [

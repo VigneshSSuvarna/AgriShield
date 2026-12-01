@@ -1,4 +1,5 @@
 {
+  "artifact_version": "1.0.0",
   "task": "pest_prediction",
   "target": "pest name",
   "features": [

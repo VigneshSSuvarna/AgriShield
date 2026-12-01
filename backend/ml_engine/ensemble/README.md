@@ -23,9 +23,19 @@ python -m backend.ml_engine.ensemble.train_ensemble --task all
 
 Each task writes its own `ensemble_model.joblib`, `scaler.joblib`,
 `best_parameters.json`, per-model Optuna trial CSVs, and `evaluation_report.json`
-under `models/ensemble/<task>/`. The report includes individual and ensemble
-accuracy, macro precision/recall/F1, classification reports, and confusion
-matrices.
+under `models/ensemble/<task>/`. An `artifact_manifest.json` records the
+contract version, processed-data SHA-256, ordered features, class-ID mapping,
+training-only feature statistics, preprocessing settings, dependency versions,
+and SHA-256 hashes for the model artifacts. The report includes individual and
+ensemble accuracy, macro precision/recall/F1, classification reports, and
+confusion matrices.
+
+Inference verifies the manifest, artifact hashes, dependency versions, model
+feature order, class mapping, and standalone scaler before predicting. Inputs
+outside the training 1st-99th percentile range are returned with explicit
+distribution warnings; missing, non-finite, or incorrectly named features are
+rejected. Re-run tuning and training whenever the dataset or feature contract
+changes.
 
 For inference:
 
