@@ -1,0 +1,157 @@
+{
+  "contract_version": "1.0.0",
+  "task": "pest_prediction",
+  "target": "pest name",
+  "source": "Kaggle rice pest and diseases",
+  "dataset": {
+    "path": "data/processed/processed_crop_pest.csv",
+    "sha256": "0f8e060038f465a12936b95403d325603580cadc2129748bf40c1c0e02053f78",
+    "task_rows": 19404
+  },
+  "feature_order": [
+    "temperature_c",
+    "humidity_pct",
+    "rainfall_mm",
+    "pest_value",
+    "wind_speed_kmph",
+    "sunshine_hours",
+    "evaporation_mm",
+    "observation_year",
+    "standard_week"
+  ],
+  "class_mapping": {
+    "0": "Brownplanthopper",
+    "1": "Caseworm",
+    "2": "Gallmidge",
+    "3": "Greenleafhopper",
+    "4": "LeafBlast",
+    "5": "LeafFolder",
+    "6": "Miridbug",
+    "7": "NeckBlast",
+    "8": "Whitebackedplanthopper",
+    "9": "Yellowstemborer",
+    "10": "ZigZagleafhopper"
+  },
+  "preprocessing": {
+    "imputer": "SimpleImputer(strategy='median')",
+    "scaler": "StandardScaler",
+    "smote": {
+      "random_state": 42,
+      "k_neighbors": 5,
+      "applied_to": "training data only"
+    }
+  },
+  "training": {
+    "random_state": 42,
+    "test_size": 0.2,
+    "cross_validation_folds": 3,
+    "optimization_metric": "f1_macro",
+    "train_rows_before_smote": 15523,
+    "train_rows_after_smote": 38126,
+    "feature_statistics": {
+      "temperature_c": {
+        "minimum": 5.9,
+        "maximum": 48.75,
+        "percentile_01": 11.111,
+        "percentile_99": 34.75,
+        "median": 26.45,
+        "mean": 25.786081942923403,
+        "standard_deviation": 4.707989720012911
+      },
+      "humidity_pct": {
+        "minimum": 15.55,
+        "maximum": 95.15,
+        "percentile_01": 28.422,
+        "percentile_99": 90.4,
+        "median": 71.6,
+        "mean": 67.92722411904914,
+        "standard_deviation": 14.789455280977695
+      },
+      "rainfall_mm": {
+        "minimum": 0.0,
+        "maximum": 444.4,
+        "percentile_01": 0.0,
+        "percentile_99": 188.4,
+        "median": 0.0,
+        "mean": 19.311995104039166,
+        "standard_deviation": 38.84965909116597
+      },
+      "pest_value": {
+        "minimum": 0.0,
+        "maximum": 311169.0,
+        "percentile_01": 0.0,
+        "percentile_99": 15442.200000000026,
+        "median": 3.0,
+        "mean": 828.5280422598723,
+        "standard_deviation": 5620.531935956487
+      },
+      "wind_speed_kmph": {
+        "minimum": 0.0,
+        "maximum": 27.6,
+        "percentile_01": 0.0,
+        "percentile_99": 15.6,
+        "median": 3.7,
+        "mean": 4.5160858081556405,
+        "standard_deviation": 3.206748920284253
+      },
+      "sunshine_hours": {
+        "minimum": 0.0,
+        "maximum": 127.1,
+        "percentile_01": 0.0,
+        "percentile_99": 11.2,
+        "median": 7.3,
+        "mean": 6.84583521226567,
+        "standard_deviation": 3.952030362091694
+      },
+      "evaporation_mm": {
+        "minimum": 0.0,
+        "maximum": 68.3,
+        "percentile_01": 0.0,
+        "percentile_99": 35.2,
+        "median": 4.0,
+        "mean": 5.886922630934743,
+        "standard_deviation": 6.523645391277861
+      },
+      "observation_year": {
+        "minimum": 1959.0,
+        "maximum": 2011.0,
+        "percentile_01": 1962.0,
+        "percentile_99": 2011.0,
+        "median": 2001.0,
+        "mean": 2000.0049603813695,
+        "standard_deviation": 9.892238473522962
+      },
+      "standard_week": {
+        "minimum": 1.0,
+        "maximum": 52.0,
+        "percentile_01": 1.0,
+        "percentile_99": 52.0,
+        "median": 26.0,
+        "mean": 26.505185853250016,
+        "standard_deviation": 15.01094606418446
+      }
+    }
+  },
+  "runtime_versions": {
+    "python": "3.14.2",
+    "packages": {
+      "numpy": "2.5.4",
+      "pandas": "3.1.1",
+      "scikit-learn": "1.9.1",
+      "imbalanced-learn": "0.14.2",
+      "joblib": "1.6.0",
+      "xgboost": "3.4.1",
+      "lightgbm": "4.7.0",
+      "optuna": "5.1.0"
+    }
+  },
+  "artifacts": {
+    "ensemble_model.joblib": "7c51be3e42bdf1ee0b39deb25c900c687a4af01b748905970b51e5196a0ad507",
+    "scaler.joblib": "3899a4d6b08e921c3dd6b5c0b731b35bdf5a95e3eeee82d1fc609a92c39b7914",
+    "best_parameters.json": "8ae80f38f368d9dae3ae529a4711e3349e8f0b87310ddaddfbc574b9e53747e6",
+    "evaluation_report.json": "044f2604f4bb2f3a3b883a44862c782fae64941258419f4d9a70706ba8f1362b",
+    "lightgbm_optuna_trials.csv": "9bd7ec2ef7b158f5e8bfbb177ef2b67e954c4fc9ad16848d1a2bf3c1642d4c66",
+    "random_forest_optuna_trials.csv": "762b05a118a5e86a0378bd15b8d971a80c989241f8b706f223fc2a82ec4c4e49",
+    "xgboost_optuna_trials.csv": "7df8f97077f17f1a3b9cbdb3476a03f400c1076b4184293050f141c3eb73cf91"
+  }
+}
