@@ -1,82 +1,118 @@
 
 import axios from 'axios'
 
-// Address of the FastAPI backend
-const API_BASE_URL = import.meta.env.VITE_API_URL || "http://localhost:8000";
+const API_BASE_URL = (
+  import.meta.env.VITE_API_URL || 'http://localhost:8000'
+).replace(/\/+$/, '')
 
-// Send a leaf photograph to the backend
+const MAX_IMAGE_SIZE = 10 * 1024 * 1024
+const ALLOWED_TYPES = ['image/jpeg', 'image/png']
+
+// Support direct CNN and nested XAI prediction responses.
+export function normalizePredictionResponse(data) {
+  if (!data || typeof data !== 'object' || Array.isArray(data)) {
+    throw new Error('The server returned an invalid diagnosis.')
+  }
+
+  const imageAnalysis = data.image_analysis
+
+  const result =
+    imageAnalysis &&
+    typeof imageAnalysis === 'object' &&
+    !Array.isArray(imageAnalysis)
+      ? { ...data, ...imageAnalysis }
+      : data
+
+  const prediction = result.prediction
+  const confidence = Number(result.confidence)
+
+  if (
+    typeof prediction !== 'string' ||
+    !prediction.trim() ||
+    result.confidence === null ||
+    result.confidence === undefined ||
+    result.confidence === '' ||
+    !Number.isFinite(confidence) ||
+    confidence < 0 ||
+    confidence > 100
+  ) {
+    throw new Error(
+      'The server returned an incomplete or invalid prediction.'
+    )
+  }
+
+  // The CNN returns confidence as a percentage from 0 to 100.
+  return {
+    ...result,
+    prediction: prediction.trim(),
+    confidence,
+  }
+}
+
 export async function predictLeafDisease(imageFile) {
-
-  // Validate the selected image
   if (!imageFile) {
     throw new Error('Please select a leaf photograph.')
   }
 
-  // Image prediction endpoint will be provided by Member 3
+  if (!ALLOWED_TYPES.includes(imageFile.type)) {
+    throw new Error('Please upload a JPG or PNG photograph.')
+  }
+
+  if (imageFile.size === 0) {
+    throw new Error('The selected image is empty.')
+  }
+
+  if (imageFile.size > MAX_IMAGE_SIZE) {
+    throw new Error('The image must be smaller than 10 MB.')
+  }
+
   const endpoint = import.meta.env.VITE_PREDICT_ENDPOINT
 
-  // Do not call the old sensor-based endpoint
-  if (!endpoint) {
+  if (!endpoint || !endpoint.startsWith('/')) {
     throw new Error(
-      'Image prediction API is not configured yet.'
+      'The image prediction API is not configured yet.'
     )
   }
 
-  // Prepare the image for uploading
   const formData = new FormData()
   formData.append('file', imageFile)
 
-  try {
+  let response
 
-    // Send the photograph to FastAPI
-    const response = await axios.post(
+  // Only the network request belongs inside this try/catch.
+  try {
+    response = await axios.post(
       `${API_BASE_URL}${endpoint}`,
       formData,
       {
         timeout: 60000,
       }
     )
-
-    // Return the prediction data
-    const data = response.data
-
-return data?.image_analysis &&
-  typeof data.image_analysis === 'object'
-  ? { ...data, ...data.image_analysis }
-  : data
-
   } catch (error) {
-
-    // Backend returned an error response
     if (error.response) {
       const detail = error.response.data?.detail
 
-      const message =
+      throw new Error(
         typeof detail === 'string'
           ? detail
-          : 'The backend could not process this image.'
-
-      throw new Error(message, {
-        cause: error,
-      })
-    }
-
-    // Request took too long
-    if (error.code === 'ECONNABORTED') {
-      throw new Error(
-        'Prediction timed out. Please try again.',
-        {
-          cause: error,
-        }
+          : `Prediction request failed (${error.response.status}).`,
+        { cause: error }
       )
     }
 
-    // Network or connection error
+    if (error.code === 'ECONNABORTED') {
+      throw new Error(
+        'Image analysis timed out. Please try again.',
+        { cause: error }
+      )
+    }
+
     throw new Error(
-      'Unable to connect to the prediction server.',
-      {
-        cause: error,
-      }
+      'Cannot connect to the AI prediction server. Please try again.',
+      { cause: error }
     )
   }
+
+  // Validation errors now remain validation errors.
+  return normalizePredictionResponse(response.data)
 }

@@ -1,6 +1,8 @@
-import GradCamPanel from '../components/GradCamPanel'
+import ImageRulePanel from '../components/ImageRulePanel'
+import { getImageRulesMarkdown } from '../utils/imageRules'
 import { useEffect, useRef } from 'react'
 import { diseases } from '../data/diseases'
+import GradCamPanel from '../components/GradCamPanel'
 import MarkdownReport from '../components/MarkdownReport'
 
 function Results({
@@ -11,7 +13,7 @@ function Results({
 }) {
   const imageRef = useRef(null)
 
-  // Display the uploaded leaf photograph
+  // Display the uploaded leaf photograph.
   useEffect(() => {
     if (!image || !imageRef.current) return
 
@@ -23,17 +25,15 @@ function Results({
     }
   }, [image])
 
-  // Mock result for frontend demonstration
+  // Sample data used only in demonstration mode.
   const demoPrediction = {
     prediction: 'Tomato___Late_blight',
     confidence: 94,
   }
 
-  const result = isDemo
-    ? demoPrediction
-    : prediction || {}
+  const result = isDemo ? demoPrediction : prediction || {}
 
-  // Match prediction to the disease library
+  // Match the model's class label to the disease library.
   const disease = diseases.find(
     (item) => item.modelLabel === result.prediction
   )
@@ -52,45 +52,52 @@ function Results({
       : 'Diseased'
     : 'Unconfirmed'
 
-  // Convert model confidence to a percentage
+  // CNN confidence is already expressed as a percentage.
   const rawConfidence =
     result.confidence != null
       ? Number(result.confidence)
       : NaN
 
-  const confidence = Number.isFinite(rawConfidence)
-    ? Math.max(
-        0,
-        Math.min(
-          100,
-          rawConfidence <= 1
-            ? rawConfidence * 100
-            : rawConfidence
-        )
-      )
-    : null
+  const confidence =
+    Number.isFinite(rawConfidence) &&
+    rawConfidence >= 0 &&
+    rawConfidence <= 100
+      ? rawConfidence
+      : null
 
-  // Symptoms
+  const confidenceText =
+    confidence !== null
+      ? `${confidence.toFixed(2)}%`
+      : 'Not available'
+
+  // Symptoms, cause and management information.
   const symptoms = Array.isArray(result.symptoms)
     ? result.symptoms
     : disease?.symptoms || []
 
-  // Disease cause
   const cause =
     result.cause ||
     disease?.cause ||
     'Information not available'
 
-  // Management recommendations
-  const recommendations = Array.isArray(
-    result.recommendations
-  )
+  const recommendations = Array.isArray(result.recommendations)
     ? result.recommendations
     : disease?.management || []
 
+  // General verification information.
+  // This does not depend on sensor inputs or truth tables.
+  const backendVerification =
+    result.verification_status ?? result.verification
 
+  const verification =
+    isDemo
+      ? 'Not performed — demonstration mode.'
+      : typeof backendVerification === 'string' &&
+          backendVerification.trim()
+        ? backendVerification.trim()
+        : 'Not provided by the backend.'
 
-  // Format information as Markdown
+  // Format information for the Markdown report.
   const symptomsMarkdown =
     symptoms.length > 0
       ? symptoms.map((item) => `- ${item}`).join('\n')
@@ -102,11 +109,6 @@ function Results({
           .map((item) => `- ${item}`)
           .join('\n')
       : 'No recommendations available.'
-
-  const confidenceText =
-    confidence !== null
-      ? `${confidence.toFixed(2)}%`
-      : 'Not available'
 
   const generatedMarkdown = `
 ## Diagnosis Summary
@@ -137,15 +139,27 @@ ${cause}
 ## Management Recommendations
 
 ${recommendationsMarkdown}
+
+## Verification Information
+
+${verification}
 `
 
-  // Use backend Markdown when available
+  // Prefer the backend's report when available.
   const markdown =
     !isDemo &&
     typeof result.markdown_metrics === 'string' &&
     result.markdown_metrics.trim()
       ? result.markdown_metrics
       : generatedMarkdown
+
+  // Heatmap is optional and is not shown for demo predictions.
+  const heatmap = isDemo
+    ? null
+    : result.heatmap ?? result.image_analysis?.heatmap ?? null
+    const markdownWithRules = `${markdown.trim()}
+
+${getImageRulesMarkdown(result, heatmap)}`
 
   return (
     <main className="animate-page-enter mx-auto max-w-6xl px-4 py-8 sm:px-6 sm:py-12">
@@ -161,29 +175,30 @@ ${recommendationsMarkdown}
         </h1>
 
         <p className="mt-2.5 max-w-2xl text-base text-ink-muted">
-         View the predicted crop condition, confidence,
-symptoms and management recommendations.
+          View the predicted crop condition, confidence,
+          symptoms and management recommendations.
         </p>
       </div>
 
-      {/* Sample mode warning */}
+      {/* Demonstration warning */}
       {isDemo && (
         <div
           role="status"
           className="mt-6 rounded border border-caution/30 border-l-4 border-l-caution bg-caution-soft px-4 py-3.5 text-sm text-ink"
         >
-          <strong className="font-semibold">Demonstration Mode:</strong> This report
-          contains sample data. The uploaded photograph
-          has not been analyzed by AI.
+          <strong className="font-semibold">
+            Demonstration Mode:
+          </strong>{' '}
+          This report contains sample data. The uploaded
+          photograph has not been analyzed by AI.
         </div>
       )}
 
-      {/* Main result: Specimen photo beside Diagnosis Report Sheet */}
+      {/* Uploaded photo and diagnosis report */}
       <section className="mt-8 grid gap-6 lg:grid-cols-12">
 
         {/* Uploaded photograph */}
         <article className="flex flex-col rounded-lg border border-rule bg-card p-5 sm:p-6 lg:col-span-5">
-
           <h2 className="border-b border-rule pb-3 font-serif text-lg font-semibold text-ink">
             Uploaded Leaf
           </h2>
@@ -205,12 +220,10 @@ symptoms and management recommendations.
           <p className="mt-3 break-all font-mono text-xs text-ink-muted">
             {image?.name || ''}
           </p>
-
         </article>
 
-        {/* Prediction details (Diagnosis Report Sheet) */}
+        {/* Prediction details */}
         <article className="flex flex-col justify-between rounded-lg border border-rule bg-card p-5 sm:p-8 lg:col-span-7">
-
           <div>
             <div className="flex flex-wrap items-center justify-between gap-3 border-b border-rule pb-4">
               <span
@@ -246,9 +259,8 @@ symptoms and management recommendations.
             </div>
           </div>
 
-          {/* Confidence score */}
+          {/* CNN confidence */}
           <div className="mt-8 border-t border-rule pt-6">
-
             <div className="flex items-baseline justify-between gap-3">
               <p className="font-mono text-xs font-medium uppercase tracking-wider text-ink-muted">
                 Prediction Confidence
@@ -278,28 +290,26 @@ symptoms and management recommendations.
               A confidence score does not guarantee
               a correct diagnosis.
             </p>
-
           </div>
-
         </article>
-
       </section>
 
-
+      {/* Grad-CAM image explanation */}
       <GradCamPanel
-  image={image}
-  heatmap={
-    isDemo
-      ? null
-      : result.heatmap ?? result.image_analysis?.heatmap ?? null
-  }
+        image={image}
+        heatmap={heatmap}
+        isDemo={isDemo}
+      />
+      <ImageRulePanel
+  prediction={result}
+  heatmap={heatmap}
   isDemo={isDemo}
 />
-{/* Symptoms and Management Recommendations */}
+
+      {/* Symptoms and recommendations */}
       <section className="mt-8 grid gap-6 md:grid-cols-2">
 
         <article className="rounded-lg border border-rule bg-card p-5 sm:p-7">
-
           <h2 className="border-b border-rule pb-3 font-serif text-xl font-semibold text-ink">
             Common Symptoms
           </h2>
@@ -317,12 +327,9 @@ symptoms and management recommendations.
               No symptom information available.
             </p>
           )}
-
         </article>
 
-        {/* Management recommendations */}
         <article className="rounded-lg border border-rule bg-paper-alt/60 p-5 sm:p-7">
-
           <h2 className="border-b border-rule pb-3 font-serif text-xl font-semibold text-ink">
             Management Recommendations
           </h2>
@@ -340,14 +347,11 @@ symptoms and management recommendations.
               Recommendations are not available yet.
             </p>
           )}
-
         </article>
-
       </section>
 
-      {/* Cause / Condition */}
+      {/* Cause / condition */}
       <section className="mt-6 rounded-lg border border-rule bg-card p-5 sm:p-7">
-
         <h2 className="font-serif text-lg font-semibold text-ink">
           Cause / Condition
         </h2>
@@ -355,18 +359,33 @@ symptoms and management recommendations.
         <p className="mt-2 text-sm leading-relaxed text-ink-muted sm:text-base">
           {cause}
         </p>
-
       </section>
 
-      {/* Markdown report component */}
+      {/* General verification information */}
+      <section className="mt-6 rounded-lg border border-rule bg-card p-5 sm:p-7">
+        <h2 className="font-serif text-lg font-semibold text-ink">
+          Verification Information
+        </h2>
+
+        <p className="mt-3 text-sm leading-relaxed text-ink-muted sm:text-base">
+          {verification}
+        </p>
+
+        <p className="mt-2 text-xs text-ink-faint">
+          Verification information is displayed only when
+          supplied by the backend. This section does not
+          independently confirm the diagnosis.
+        </p>
+      </section>
+
+      {/* Markdown report */}
       <MarkdownReport
-        markdown={markdown}
+         markdown={markdownWithRules}
         isDemo={isDemo}
       />
 
       {/* Navigation */}
       <div className="mt-10 flex flex-wrap items-center gap-3 border-t border-rule pt-8">
-
         <button
           type="button"
           onClick={() => setPage('detection')}
@@ -390,9 +409,7 @@ symptoms and management recommendations.
         >
           Back to Home
         </button>
-
       </div>
-
     </main>
   )
 }
