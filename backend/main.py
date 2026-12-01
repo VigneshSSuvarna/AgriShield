@@ -1,13 +1,16 @@
 from contextlib import asynccontextmanager
+import io
 import json
 import logging
 import os
 from pathlib import Path
-from typing import Any, List, Optional
+from typing import Any, Dict, List, Optional
 
-from fastapi import FastAPI, Request
+from fastapi import FastAPI, File, HTTPException, Request, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 import joblib
+import numpy as np
+from PIL import Image, UnidentifiedImageError
 
 from backend.llm_formatter import format_diagnosis_markdown
 from backend.llm_formatter.prompt_templates import assemble_markdown_report
@@ -16,6 +19,7 @@ from backend.schemas import (
     DiagnoseRequest,
     DiagnoseResponse,
     DiagnosisOutput,
+    ImageDiagnosisResponse,
     ShapDriver,
 )
 from backend.shap_explainer import compute_shap_drivers
@@ -24,6 +28,11 @@ from backend.xai_rules.truth_table import build_truth_table_flags
 logger = logging.getLogger(__name__)
 
 BACKEND_DIR = Path(__file__).resolve().parent
+REPO_ROOT = BACKEND_DIR.parent
+
+MAX_IMAGE_BYTES = 10 * 1024 * 1024
+ALLOWED_IMAGE_FORMATS = {"JPEG", "PNG"}
+IMAGE_SIZE = (224, 224)
 
 DEFAULT_FEATURE_ORDER: List[str] = [
     "N",
@@ -63,6 +72,83 @@ def _build_shap_explainer(model: Any, background_data: Any = None) -> Any:
         return None
 
 
+def _validate_sensor_artifacts(
+    model: Any,
+    scaler: Any,
+    feature_order: List[str],
+    class_names: Optional[List[str]],
+) -> None:
+    expected_features = len(feature_order)
+
+    if scaler is not None and hasattr(scaler, "n_features_in_"):
+        n_in = getattr(scaler, "n_features_in_")
+        if isinstance(n_in, (int, np.integer)) and int(n_in) != expected_features:
+            raise RuntimeError(
+                f"Scaler expects {int(n_in)} features, but feature_order has {expected_features}."
+            )
+
+    if model is not None and hasattr(model, "n_features_in_"):
+        n_in = getattr(model, "n_features_in_")
+        if isinstance(n_in, (int, np.integer)) and int(n_in) != expected_features:
+            raise RuntimeError(
+                f"Sensor model expects {int(n_in)} features, but feature_order has {expected_features}."
+            )
+
+    if (
+        model is not None
+        and class_names is not None
+        and hasattr(model, "classes_")
+        and not isinstance(model.classes_, type(model))
+    ):
+        model_classes = list(model.classes_)
+        if len(class_names) != len(model_classes):
+            raise RuntimeError(
+                f"class_names length ({len(class_names)}) does not match model.classes_ ({len(model_classes)})."
+            )
+
+
+def _load_image_model(model_path: Path) -> Any:
+    if not model_path.exists():
+        return None
+    os.environ.setdefault("KERAS_BACKEND", "torch")
+    import keras
+
+    return keras.models.load_model(model_path, compile=False)
+
+
+def _preprocess_leaf_image(raw_bytes: bytes) -> np.ndarray:
+    """Decode, validate JPG/PNG, and preprocess identically to MobileNetV2 training."""
+    if len(raw_bytes) == 0:
+        raise HTTPException(status_code=400, detail="Uploaded file is empty.")
+    if len(raw_bytes) > MAX_IMAGE_BYTES:
+        raise HTTPException(status_code=413, detail="Image size must be less than 10 MB.")
+
+    try:
+        with Image.open(io.BytesIO(raw_bytes)) as probe:
+            img_format = (probe.format or "").upper()
+            probe.verify()
+    except (UnidentifiedImageError, OSError, SyntaxError) as exc:
+        raise HTTPException(
+            status_code=400,
+            detail="Invalid or corrupted image file.",
+        ) from exc
+
+    if img_format not in ALLOWED_IMAGE_FORMATS:
+        raise HTTPException(
+            status_code=415,
+            detail="Unsupported image format. Please upload a JPG or PNG image.",
+        )
+
+    with Image.open(io.BytesIO(raw_bytes)) as img:
+        rgb_img = img.convert("RGB")
+        resized = rgb_img.resize(IMAGE_SIZE, Image.Resampling.BILINEAR)
+        arr = np.asarray(resized, dtype=np.float32)
+
+    # Matches tf.keras.applications.mobilenet_v2.preprocess_input: scale [0, 255] -> [-1, 1]
+    arr = (arr / 127.5) - 1.0
+    return np.expand_dims(arr, axis=0)
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     model_path = Path(
@@ -82,7 +168,36 @@ async def lifespan(app: FastAPI):
     app.state.class_names = _load_class_names(os.getenv("SENSOR_CLASS_NAMES_PATH"))
     app.state.model = joblib.load(model_path) if model_path.exists() else None
     app.state.scaler = joblib.load(scaler_path) if scaler_path.exists() else None
+    _validate_sensor_artifacts(
+        app.state.model,
+        app.state.scaler,
+        app.state.feature_order,
+        app.state.class_names,
+    )
     app.state.shap_explainer = _build_shap_explainer(app.state.model)
+
+    image_model_path = Path(
+        os.getenv(
+            "IMAGE_MODEL_PATH",
+            REPO_ROOT / "models" / "best_agri_finetuned.keras",
+        )
+    )
+    image_class_names_path = os.getenv(
+        "IMAGE_CLASS_NAMES_PATH",
+        str(REPO_ROOT / "models" / "class_names.json"),
+    )
+    app.state.image_class_names = _load_class_names(image_class_names_path)
+    app.state.image_model_version = os.getenv(
+        "IMAGE_MODEL_VERSION", image_model_path.name
+    )
+    app.state.confidence_threshold = float(
+        os.getenv("IMAGE_CONFIDENCE_THRESHOLD", "0.60")
+    )
+    try:
+        app.state.image_model = _load_image_model(image_model_path)
+    except Exception as exc:
+        logger.error("Failed to load image model from %s: %s", image_model_path, exc)
+        app.state.image_model = None
 
     yield
 
@@ -90,6 +205,8 @@ async def lifespan(app: FastAPI):
     app.state.scaler = None
     app.state.shap_explainer = None
     app.state.class_names = None
+    app.state.image_model = None
+    app.state.image_class_names = None
 
 
 def _build_fallback_markdown(contract_data: dict) -> str:
@@ -101,7 +218,7 @@ def _build_fallback_markdown(contract_data: dict) -> str:
             for d in drivers[:3]
         )
     else:
-        bullets = "- **Sensors (0.00):** Fallback advisory generated from rule and model outputs."
+        bullets = "- SHAP feature attribution unavailable."
     return assemble_markdown_report(contract_data, bullets)
 
 
@@ -144,7 +261,57 @@ def health(request: Request) -> dict:
         "model_loaded": getattr(request.app.state, "model", None) is not None,
         "scaler_loaded": getattr(request.app.state, "scaler", None) is not None,
         "shap_loaded": getattr(request.app.state, "shap_explainer", None) is not None,
+        "image_model_loaded": getattr(request.app.state, "image_model", None) is not None,
     }
+
+
+@app.post("/diagnose-image", response_model=ImageDiagnosisResponse)
+async def diagnose_image(
+    request: Request,
+    file: UploadFile = File(...),
+) -> ImageDiagnosisResponse:
+    image_model = getattr(request.app.state, "image_model", None)
+    class_names = getattr(request.app.state, "image_class_names", None)
+    model_version = getattr(request.app.state, "image_model_version", "unknown")
+    threshold = float(getattr(request.app.state, "confidence_threshold", 0.60))
+
+    if image_model is None or not class_names:
+        raise HTTPException(status_code=503, detail="Image model not loaded")
+
+    raw_bytes = await file.read()
+    batch = _preprocess_leaf_image(raw_bytes)
+
+    raw_probs = np.asarray(image_model.predict(batch, verbose=0)[0], dtype=float).ravel()
+    if raw_probs.size != len(class_names) or not np.all(np.isfinite(raw_probs)):
+        raise HTTPException(
+            status_code=500,
+            detail="Image model returned an invalid probability vector.",
+        )
+
+    ranked = sorted(
+        zip(class_names, raw_probs.tolist()),
+        key=lambda item: item[1],
+        reverse=True,
+    )
+
+    top_label, top_conf = ranked[0]
+    is_low_confidence = bool(top_conf < threshold)
+    probabilities: Dict[str, float] = {
+        label: round(float(prob), 4) for label, prob in ranked
+    }
+
+    return ImageDiagnosisResponse(
+        prediction=top_label,
+        confidence=round(float(top_conf), 4),
+        probabilities=probabilities,
+        is_low_confidence=is_low_confidence,
+        model_version=model_version,
+        message=(
+            "Not confident enough — please retake a clearer photo of a single leaf."
+            if is_low_confidence
+            else None
+        ),
+    )
 
 
 @app.post("/diagnose", response_model=DiagnoseResponse)
@@ -155,24 +322,20 @@ def diagnose(payload: DiagnoseRequest, request: Request) -> DiagnosisOutput:
     explainer = getattr(request.app.state, "shap_explainer", None)
     class_names = getattr(request.app.state, "class_names", None)
 
-    if model is not None:
-        prediction, probabilities = predict_sensor_diagnosis(
-            payload=payload,
-            model=model,
-            scaler=scaler,
-            feature_order=feature_order,
-            class_names=class_names,
-        )
-    else:
-        prediction = "Healthy Crop"
-        probabilities = {
-            "Healthy Crop": 0.80,
-            "Fungal Blight Surge": 0.12,
-            "Root Rot Hazard": 0.08,
-        }
+    if model is None:
+        raise HTTPException(status_code=503, detail="Model not loaded")
+
+    prediction, probabilities = predict_sensor_diagnosis(
+        payload=payload,
+        model=model,
+        scaler=scaler,
+        feature_order=feature_order,
+        class_names=class_names,
+    )
 
     shap_drivers: List[ShapDriver] = []
-    if explainer is not None and model is not None:
+    shap_available = False
+    if explainer is not None:
         try:
             shap_drivers = compute_shap_drivers(
                 payload=payload,
@@ -182,17 +345,11 @@ def diagnose(payload: DiagnoseRequest, request: Request) -> DiagnosisOutput:
                 explainer=explainer,
                 top_k=5,
             )
+            shap_available = len(shap_drivers) > 0
         except Exception as exc:
-            logger.warning("SHAP computation failed (%s); using derived drivers.", type(exc).__name__)
-
-    if not shap_drivers:
-        shap_drivers = [
-            ShapDriver(
-                feature=feat,
-                impact=round(float(getattr(payload, feat, 0.0)) * 0.01, 4),
-            )
-            for feat in feature_order[:3]
-        ]
+            logger.warning("SHAP computation failed (%s).", type(exc).__name__)
+            shap_drivers = []
+            shap_available = False
 
     truth_table_flags = build_truth_table_flags(
         payload=payload,
@@ -225,4 +382,5 @@ def diagnose(payload: DiagnoseRequest, request: Request) -> DiagnosisOutput:
         markdown_metrics=markdown_metrics,
         truth_table_flags=truth_table_flags,
         shap_drivers=shap_drivers,
+        shap_available=shap_available,
     )

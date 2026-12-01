@@ -1,9 +1,11 @@
+import io
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 from fastapi.testclient import TestClient
+from PIL import Image
 
-from backend.main import app
+from backend.main import MAX_IMAGE_BYTES, app
 
 
 VALID_PAYLOAD = {
@@ -25,6 +27,26 @@ VALID_PAYLOAD = {
     "alkalinity_confirmed": False,
     "registered_treatment_available": True,
 }
+
+
+def _make_png_bytes(size=(64, 64), color=(40, 120, 40)) -> bytes:
+    buf = io.BytesIO()
+    Image.new("RGB", size, color).save(buf, format="PNG")
+    return buf.getvalue()
+
+
+def test_health_reports_artifact_flags():
+    with TestClient(app) as client:
+        response = client.get("/health")
+
+    assert response.status_code == 200
+    body = response.json()
+    assert body["status"] == "ok"
+    assert "model_loaded" in body
+    assert "scaler_loaded" in body
+    assert "shap_loaded" in body
+    assert "image_model_loaded" in body
+    assert body["image_model_loaded"] is True
 
 
 def test_lifespan_initializes_app_state_once():
@@ -63,21 +85,37 @@ def test_lifespan_initializes_app_state_once():
                 assert mock_load.call_count == initial_calls
 
 
-def test_diagnose_valid_request_returns_200():
+def test_diagnose_returns_503_when_model_not_loaded():
+    with TestClient(app) as client:
+        client.app.state.model = None
+        response = client.post("/diagnose", json=VALID_PAYLOAD)
+
+    assert response.status_code == 503
+    assert response.json()["detail"] == "Model not loaded"
+
+
+def test_diagnose_valid_request_returns_200_without_fake_shap():
+    mock_model = MagicMock()
+    mock_model.classes_ = ["Healthy Crop", "Fungal Blight Surge"]
+    mock_model.predict_proba.return_value = [[0.82, 0.18]]
+
     with patch(
         "backend.main.format_diagnosis_markdown",
-        return_value=("### Diagnosis Summary\n- **Primary Prediction:** Healthy Crop (80% confidence)", 0.01),
+        return_value=("### Diagnosis Summary\n- **Primary Prediction:** Healthy Crop (82% confidence)", 0.01),
     ):
         with TestClient(app) as client:
+            client.app.state.model = mock_model
+            client.app.state.shap_explainer = None
             response = client.post("/diagnose", json=VALID_PAYLOAD)
 
     assert response.status_code == 200
     body = response.json()
-    assert isinstance(body["prediction"], str)
+    assert body["prediction"] == "Healthy Crop"
     assert isinstance(body["probabilities"], dict)
     assert isinstance(body["markdown_metrics"], str)
     assert len(body["truth_table_flags"]) == 10
-    assert len(body["shap_drivers"]) > 0
+    assert body["shap_drivers"] == []
+    assert body["shap_available"] is False
 
 
 def test_diagnose_invalid_schema_returns_422():
@@ -91,11 +129,17 @@ def test_diagnose_invalid_schema_returns_422():
 
 
 def test_diagnose_llm_failure_falls_back_to_200_markdown():
+    mock_model = MagicMock()
+    mock_model.classes_ = ["Healthy Crop", "Fungal Blight Surge"]
+    mock_model.predict_proba.return_value = [[0.75, 0.25]]
+
     with patch(
         "backend.main.format_diagnosis_markdown",
         side_effect=TimeoutError("LLM request timed out"),
     ):
         with TestClient(app) as client:
+            client.app.state.model = mock_model
+            client.app.state.shap_explainer = None
             response = client.post("/diagnose", json=VALID_PAYLOAD)
 
     assert response.status_code == 200
@@ -103,6 +147,67 @@ def test_diagnose_llm_failure_falls_back_to_200_markdown():
     assert "### Diagnosis Summary" in body["markdown_metrics"]
     assert "### Agronomic Action Matrix" in body["markdown_metrics"]
     assert "### Key Sensor Drivers (SHAP)" in body["markdown_metrics"]
+
+
+def test_diagnose_image_valid_png_returns_real_prediction():
+    png_bytes = _make_png_bytes()
+    with TestClient(app) as client:
+        response = client.post(
+            "/diagnose-image",
+            files={"file": ("leaf.png", png_bytes, "image/png")},
+        )
+
+    assert response.status_code == 200
+    body = response.json()
+    assert isinstance(body["prediction"], str) and body["prediction"]
+    assert 0.0 <= body["confidence"] <= 1.0
+    assert len(body["probabilities"]) >= 3
+    assert abs(sum(body["probabilities"].values()) - 1.0) < 0.02
+    assert isinstance(body["is_low_confidence"], bool)
+    assert body["model_version"] == "best_agri_finetuned.keras"
+
+
+def test_diagnose_image_rejects_wrong_format_and_empty_and_oversize():
+    with TestClient(app) as client:
+        res_empty = client.post(
+            "/diagnose-image",
+            files={"file": ("empty.jpg", b"", "image/jpeg")},
+        )
+        assert res_empty.status_code == 400
+
+        res_text = client.post(
+            "/diagnose-image",
+            files={"file": ("fake.jpg", b"not an image", "image/jpeg")},
+        )
+        assert res_text.status_code == 400
+
+        gif_buf = io.BytesIO()
+        Image.new("RGB", (16, 16), (0, 0, 0)).save(gif_buf, format="GIF")
+        res_gif = client.post(
+            "/diagnose-image",
+            files={"file": ("anim.gif", gif_buf.getvalue(), "image/gif")},
+        )
+        assert res_gif.status_code == 415
+
+        oversize = b"0" * (MAX_IMAGE_BYTES + 1)
+        res_big = client.post(
+            "/diagnose-image",
+            files={"file": ("big.png", oversize, "image/png")},
+        )
+        assert res_big.status_code == 413
+
+
+def test_diagnose_image_returns_503_when_missing_model():
+    png_bytes = _make_png_bytes()
+    with TestClient(app) as client:
+        client.app.state.image_model = None
+        response = client.post(
+            "/diagnose-image",
+            files={"file": ("leaf.png", png_bytes, "image/png")},
+        )
+
+    assert response.status_code == 503
+    assert response.json()["detail"] == "Image model not loaded"
 
 
 def test_cors_headers_on_preflight():

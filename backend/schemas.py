@@ -48,6 +48,16 @@ class DiagnosisOutput(BaseModel):
     markdown_metrics: str
     truth_table_flags: List[TruthTableFlag]
     shap_drivers: List[ShapDriver]
+    shap_available: bool = False
 
 
 DiagnoseResponse = DiagnosisOutput
+
+
+class ImageDiagnosisResponse(BaseModel):
+    prediction: str
+    confidence: float
+    probabilities: Dict[str, float]
+    is_low_confidence: bool
+    model_version: str
+    message: Optional[str] = None
