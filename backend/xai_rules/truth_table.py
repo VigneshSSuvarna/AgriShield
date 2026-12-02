@@ -2,6 +2,7 @@ import itertools
 from typing import Any, Dict, List, Optional
 
 from backend.schemas import TruthTableFlag
+from backend.xai_rules.counterfactual import explain_rule
 
 DEFAULT_THRESHOLDS: Dict[str, float] = {
     "N_CRITICAL": 20.0,
@@ -115,27 +116,44 @@ RULE_MESSAGES = {
 
 
 def evaluate_rules(
-    sensor_data: Dict[str, Any], thresholds: Dict[str, Any]
-) -> List[Dict[str, str]]:
-    """Evaluate R1-R10."""
+    sensor_data: Dict[str, Any],
+    thresholds: Dict[str, Any]
+) -> List[Dict[str, Any]]:
+    """Evaluate R1-R10 with counterfactual remediation."""
+
     results = []
 
     for rule_name in [f"R{i}" for i in range(1, 11)]:
-        try:
-            is_true = _evaluate_one(rule_name, sensor_data, thresholds)
-            status = "TRUE" if is_true else "FALSE"
-            message = RULE_MESSAGES[rule_name] if is_true else "Rule condition not met."
-        except (ValueError, KeyError):
-            status = "UNKNOWN"
+
+        explanation = explain_rule(
+            rule_name,
+            sensor_data,
+            thresholds
+        )
+
+        status = explanation["status"]
+
+        if status == "TRUE":
+            message = RULE_MESSAGES[rule_name]
+        elif status == "FALSE":
+            message = "Rule condition not met."
+        else:
             message = "Required input or threshold is missing/invalid."
 
         results.append({
             "rule": rule_name,
             "status": status,
             "message": message,
+            "remediation": {
+                "required_changes": explanation["required_changes"],
+                "unmet_conditions": explanation["unmet_conditions"],
+                "unknown_conditions": explanation["unknown_conditions"],
+                "suggestions": explanation["suggestions"]
+            }
         })
 
     return results
+
 
 
 def build_truth_table_flags(
@@ -143,93 +161,80 @@ def build_truth_table_flags(
     prediction: str,
     thresholds: Optional[Dict[str, float]] = None,
 ) -> List[TruthTableFlag]:
-    """Convert a validated sensor/action payload into TruthTableFlag items."""
-    planned = {
-        action.strip().lower() for action in getattr(payload, "planned_actions", [])
-    }
-    water_depletion = getattr(payload, "water_depletion", None)
-    if water_depletion is None:
-        moisture = float(getattr(payload, "Moisture", 0.0))
-        water_depletion = round(max(0.0, min(1.0, (100.0 - moisture) / 100.0)), 4)
-
-    disease_confirmed = bool(
-        getattr(payload, "disease_confirmed", False)
-        or (prediction and "healthy" not in prediction.lower())
-    )
+    """Convert sensor inputs into validated rule results."""
 
     sensor_data: Dict[str, Any] = {
-        "N": float(getattr(payload, "N")),
-        "P": float(getattr(payload, "P")),
-        "K": float(getattr(payload, "K")),
-        "Soil_pH": float(getattr(payload, "Soil_pH")),
-        "Temp": float(getattr(payload, "Temp")),
-        "Humidity": float(getattr(payload, "Humidity")),
-        "Moisture": float(getattr(payload, "Moisture")),
-        "water_depletion": float(water_depletion),
-        "N_REQUIREMENT_CONFIRMED": bool(
-            getattr(payload, "n_requirement_confirmed", None)
-            if getattr(payload, "n_requirement_confirmed", None) is not None
-            else ("apply_nitrogen" in planned or "apply nitrogen/urea" in planned)
+        "N": getattr(payload, "N", None),
+        "P": getattr(payload, "P", None),
+        "K": getattr(payload, "K", None),
+        "Soil_pH": getattr(payload, "Soil_pH", None),
+        "Temp": getattr(payload, "Temp", None),
+        "Humidity": getattr(payload, "Humidity", None),
+        "Moisture": getattr(payload, "Moisture", None),
+        "water_depletion": getattr(
+            payload, "water_depletion", None
         ),
-        "P_REQUIREMENT_CONFIRMED": bool(
-            getattr(payload, "p_requirement_confirmed", None)
-            if getattr(payload, "p_requirement_confirmed", None) is not None
-            else ("apply_phosphorus" in planned)
+
+        "N_REQUIREMENT_CONFIRMED": getattr(
+            payload, "n_requirement_confirmed", None
         ),
-        "K_REQUIREMENT_CONFIRMED": bool(
-            getattr(payload, "k_requirement_confirmed", None)
-            if getattr(payload, "k_requirement_confirmed", None) is not None
-            else ("apply_potassium" in planned)
+        "P_REQUIREMENT_CONFIRMED": getattr(
+            payload, "p_requirement_confirmed", None
         ),
-        "IRRIGATION_REQUIRED": bool(
-            getattr(payload, "irrigation_required", None)
-            if getattr(payload, "irrigation_required", None) is not None
-            else ("irrigate" in planned or "irrigate field" in planned)
+        "K_REQUIREMENT_CONFIRMED": getattr(
+            payload, "k_requirement_confirmed", None
         ),
-        "WATERLOGGING_RISK": bool(
-            getattr(payload, "waterlogging_risk", None)
-            if getattr(payload, "waterlogging_risk", None) is not None
-            else ("check_drainage" in planned)
+        "IRRIGATION_REQUIRED": getattr(
+            payload, "irrigation_required", None
         ),
-        "ACIDITY_CONFIRMED": bool(
-            getattr(payload, "acidity_confirmed", None)
-            if getattr(payload, "acidity_confirmed", None) is not None
-            else ("apply_lime" in planned)
+        "WATERLOGGING_RISK": getattr(
+            payload, "waterlogging_risk", None
         ),
-        "ALKALINITY_CONFIRMED": bool(
-            getattr(payload, "alkalinity_confirmed", None)
-            if getattr(payload, "alkalinity_confirmed", None) is not None
-            else ("correct_alkalinity" in planned)
+        "ACIDITY_CONFIRMED": getattr(
+            payload, "acidity_confirmed", None
         ),
-        "DISEASE_CONFIRMED": disease_confirmed,
-        "REGISTERED_TREATMENT_AVAILABLE": bool(
-            getattr(payload, "registered_treatment_available", None)
-            if getattr(payload, "registered_treatment_available", None) is not None
-            else ("spray_pesticide" in planned or "apply_fungicide" in planned)
+        "ALKALINITY_CONFIRMED": getattr(
+            payload, "alkalinity_confirmed", None
+        ),
+        "DISEASE_CONFIRMED": getattr(
+            payload, "disease_confirmed", None
+        ),
+        "REGISTERED_TREATMENT_AVAILABLE": getattr(
+            payload, "registered_treatment_available", None
         ),
     }
 
     active_thresholds = dict(DEFAULT_THRESHOLDS)
+
     if thresholds:
         active_thresholds.update(thresholds)
 
-    evaluated = evaluate_rules(sensor_data, active_thresholds)
+    evaluated = evaluate_rules(
+        sensor_data,
+        active_thresholds
+    )
+
     return [
         TruthTableFlag(
-            rule=f"{item['rule']}: {RULE_MESSAGES[item['rule']].split(':')[0]}"
-            if item["rule"] in RULE_MESSAGES
-            else item["rule"],
+            rule=(
+                f"{item['rule']}: "
+                f"{RULE_MESSAGES[item['rule']].split(':')[0]}"
+            ),
             status=item["status"],
             message=item["message"],
+            remediation=item["remediation"],
         )
         for item in evaluated
     ]
 
 
+
 def generate_truth_table(
-    sensor_data: Dict[str, Any], thresholds: Dict[str, Any]
+    sensor_data: Dict[str, Any],
+    thresholds: Dict[str, Any]
 ) -> List[Dict[str, Any]]:
-    """Generates a full 2^n truth-table array across independent Boolean flags."""
+    """Generate all Boolean combinations."""
+
     flag_keys = [
         "N_REQUIREMENT_CONFIRMED",
         "P_REQUIREMENT_CONFIRMED",
@@ -242,21 +247,41 @@ def generate_truth_table(
         "REGISTERED_TREATMENT_AVAILABLE",
     ]
 
-    current_flags = [bool(sensor_data.get(k, False)) for k in flag_keys]
+    current_flags = [
+        sensor_data.get(k) for k in flag_keys
+    ]
+
+    has_complete_state = all(
+        isinstance(value, bool)
+        for value in current_flags
+    )
+
     truth_table_array = []
 
-    for combo in itertools.product([False, True], repeat=len(flag_keys)):
+    for combo in itertools.product(
+        [False, True], repeat=len(flag_keys)
+    ):
         test_data = dict(sensor_data)
+
         for k, val in zip(flag_keys, combo):
             test_data[k] = val
 
-        evaluation = evaluate_rules(test_data, thresholds)
-        is_active_state = list(combo) == current_flags
+        evaluation = evaluate_rules(
+            test_data, thresholds
+        )
+
+        is_active_state = (
+            has_complete_state
+            and list(combo) == current_flags
+        )
 
         row: Dict[str, Any] = {
-            "combination": {k: v for k, v in zip(flag_keys, combo)},
+            "combination": {
+                k: v for k, v in zip(flag_keys, combo)
+            },
             "is_current_state": is_active_state,
         }
+
         for res in evaluation:
             row[res["rule"]] = res["status"]
 

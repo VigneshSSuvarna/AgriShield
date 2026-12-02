@@ -24,6 +24,7 @@ from backend.schemas import (
 )
 from backend.shap_explainer import compute_shap_drivers
 from backend.xai_rules.truth_table import build_truth_table_flags
+from backend.xai_rules.ensemble_shap import EnsembleSHAP
 
 logger = logging.getLogger(__name__)
 
@@ -157,6 +158,8 @@ def _preprocess_leaf_image(raw_bytes: bytes) -> np.ndarray:
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
+    app.state.shap_explainer = None
+    app.state.prediction_type = "diagnosis"
     model_path = Path(
         os.getenv(
             "SENSOR_MODEL_PATH",
@@ -218,7 +221,23 @@ async def lifespan(app: FastAPI):
         app.state.scaler = None
         app.state.shap_explainer = None
 
-    app.state.shap_explainer = _build_shap_explainer(app.state.model)
+
+
+    is_crop_model = model_path.resolve() == (
+        REPO_ROOT / "models" / "ensemble" / "crop_recommendation"
+        / "ensemble_model.joblib"
+    ).resolve()
+    app.state.prediction_type = (
+        "crop_recommendation" if is_crop_model else "diagnosis"
+    )
+    if app.state.model is not None and is_crop_model:
+        try:
+            app.state.shap_explainer = EnsembleSHAP(
+                background_size=30, model=app.state.model
+            )
+            logger.info("Full ensemble SHAP initialized successfully")
+        except Exception as exc:
+            logger.warning("Ensemble SHAP initialization failed: %s", exc)
 
     image_model_path = Path(
         os.getenv(
@@ -262,15 +281,23 @@ async def lifespan(app: FastAPI):
 
 
 def _build_fallback_markdown(contract_data: dict) -> str:
-    """Deterministic fallback Markdown report when LLM formatting fails."""
-    drivers = contract_data.get("shap_drivers") or []
-    if drivers:
-        bullets = "\n".join(
-            f"- **{d.get('feature', 'Sensor')} ({float(d.get('impact', 0.0)):+.2f}):** Key sensor attribution for diagnosis."
-            for d in drivers[:3]
+    """Generate a deterministic prediction report."""
+    prediction = contract_data.get("prediction", "Unknown")
+    lines = []
+    for driver in contract_data.get("shap_drivers") or []:
+        feature = driver.get("feature", "Sensor")
+        impact = float(driver.get("impact", 0.0))
+        if impact > 0:
+            direction = "Positive contribution"
+        elif impact < 0:
+            direction = "Negative contribution"
+        else:
+            direction = "Zero contribution"
+        lines.append(
+            f"- **{feature} ({impact:+.2f}):** "
+            f"{direction} to the model score for {prediction}."
         )
-    else:
-        bullets = "- SHAP feature attribution unavailable."
+    bullets = "\n".join(lines) or "- SHAP feature attribution unavailable."
     return assemble_markdown_report(contract_data, bullets)
 
 
@@ -411,6 +438,7 @@ def diagnose(payload: DiagnoseRequest, request: Request) -> DiagnosisOutput:
     )
 
     contract_data = {
+        "prediction_type": getattr(request.app.state, "prediction_type", "diagnosis"),
         "prediction": prediction,
         "probabilities": probabilities,
         "truth_table_flags": [
