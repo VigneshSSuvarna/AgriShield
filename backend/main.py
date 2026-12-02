@@ -112,8 +112,28 @@ def _load_image_model(model_path: Path) -> Any:
         return None
     os.environ.setdefault("KERAS_BACKEND", "torch")
     import keras
-
     return keras.models.load_model(model_path, compile=False)
+
+def _build_shap_explainer(model: Any, background_data: Any = None) -> Any:
+    """Create a SHAP explainer once at startup if model and shap are available."""
+    if model is None:
+        return None
+    try:
+        import shap
+
+        if background_data is not None:
+            return shap.Explainer(model, background_data)
+        try:
+            return shap.Explainer(model)
+        except Exception:
+            # VotingClassifier ensembles aren't directly supported without a masker;
+            # fall back to the first fitted tree estimator (RF / XGB / LGBM).
+            if hasattr(model, "estimators_") and model.estimators_:
+                return shap.TreeExplainer(model.estimators_[0])
+            raise
+    except Exception as exc:
+        logger.warning("SHAP explainer skipped (%s: %s).", type(exc).__name__, exc)
+        return None
 
 
 def _preprocess_leaf_image(raw_bytes: bytes) -> np.ndarray:
@@ -152,10 +172,16 @@ def _preprocess_leaf_image(raw_bytes: bytes) -> np.ndarray:
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     model_path = Path(
-        os.getenv("SENSOR_MODEL_PATH", BACKEND_DIR / "models" / "sensor_model.joblib")
+        os.getenv(
+            "SENSOR_MODEL_PATH",
+            REPO_ROOT / "models" / "ensemble" / "pest_prediction" / "ensemble_model.joblib",
+        )
     )
     scaler_path = Path(
-        os.getenv("SENSOR_SCALER_PATH", BACKEND_DIR / "models" / "sensor_scaler.joblib")
+        os.getenv(
+            "SENSOR_SCALER_PATH",
+            REPO_ROOT / "models" / "ensemble" / "pest_prediction" / "scaler.joblib",
+        )
     )
     feature_order_env = os.getenv("SENSOR_FEATURE_ORDER", "").strip()
     if feature_order_env:
