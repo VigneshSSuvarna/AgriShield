@@ -228,17 +228,17 @@ def _get_allowed_origins() -> List[str]:
         "http://127.0.0.1:5173",
     ]
     extra = [
-        origin.strip()
+        origin.strip().rstrip("/")
         for origin in os.getenv("CORS_ORIGINS", "").split(",")
         if origin.strip()
     ]
-    frontend_url = os.getenv("FRONTEND_URL", "").strip()
+    frontend_url = os.getenv("FRONTEND_URL", "").strip().rstrip("/")
     if frontend_url:
         extra.append(frontend_url)
 
     origins: List[str] = []
     for item in defaults + extra:
-        if item not in origins:
+        if item and item not in origins:
             origins.append(item)
     return origins
 
@@ -248,9 +248,10 @@ app = FastAPI(title="AgriShield Diagnosis API", lifespan=lifespan)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=_get_allowed_origins(),
+    allow_origin_regex=r"^https://.*\.vercel\.app$",
     allow_credentials=True,
-    allow_methods=["GET", "POST", "OPTIONS"],
-    allow_headers=["Content-Type", "Authorization"],
+    allow_methods=["*"],
+    allow_headers=["*"],
 )
 
 

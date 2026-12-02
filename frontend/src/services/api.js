@@ -1,10 +1,29 @@
 import axios from 'axios'
 
-// Address of the FastAPI backend
-export const API_BASE_URL =
-  import.meta.env.VITE_API_URL || 'http://localhost:8000'
+// Address of the FastAPI backend (normalizes trailing slashes)
+const rawBaseUrl =
+  import.meta.env.VITE_API_URL ||
+  import.meta.env.VITE_API_BASE_URL ||
+  'http://localhost:8000'
+
+export const API_BASE_URL = String(rawBaseUrl).trim().replace(/\/+$/, '')
 
 const REQUEST_TIMEOUT_MS = 30000
+const HEALTH_TIMEOUT_MS = 10000
+
+function normalizePath(path, fallback) {
+  const candidate = (path || fallback || '').trim()
+  if (!candidate) return fallback
+  if (/^https?:\/\//i.test(candidate)) return candidate
+  return candidate.startsWith('/') ? candidate : `/${candidate}`
+}
+
+function resolveUrl(pathOrUrl) {
+  if (/^https?:\/\//i.test(pathOrUrl)) {
+    return pathOrUrl
+  }
+  return `${API_BASE_URL}${pathOrUrl}`
+}
 
 function formatApiError(error, defaultMessage) {
   if (
@@ -54,7 +73,7 @@ function formatApiError(error, defaultMessage) {
 export async function checkBackendHealth(signal) {
   try {
     const response = await axios.get(`${API_BASE_URL}/health`, {
-      timeout: 5000,
+      timeout: HEALTH_TIMEOUT_MS,
       signal,
     })
     return {
@@ -78,12 +97,16 @@ export async function predictLeafDisease(imageFile, { signal } = {}) {
     throw new Error('Please select a leaf photograph.')
   }
 
-  const endpoint = import.meta.env.VITE_PREDICT_ENDPOINT || '/diagnose-image'
+  const endpoint = normalizePath(
+    import.meta.env.VITE_PREDICT_ENDPOINT,
+    '/diagnose-image'
+  )
+  const url = resolveUrl(endpoint)
   const formData = new FormData()
   formData.append('file', imageFile)
 
   try {
-    const response = await axios.post(`${API_BASE_URL}${endpoint}`, formData, {
+    const response = await axios.post(url, formData, {
       timeout: REQUEST_TIMEOUT_MS,
       signal,
     })
