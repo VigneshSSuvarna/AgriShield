@@ -4,12 +4,14 @@ import axios from 'axios'
 const rawBaseUrl =
   import.meta.env.VITE_API_URL ||
   import.meta.env.VITE_API_BASE_URL ||
-  'http://localhost:8000'
+  'http://127.0.0.1:8000'
 
 export const API_BASE_URL = String(rawBaseUrl).trim().replace(/\/+$/, '')
 
 const REQUEST_TIMEOUT_MS = 30000
-const HEALTH_TIMEOUT_MS = 10000
+const HEALTH_TIMEOUT_MS = 20000
+const HEALTH_MAX_ATTEMPTS = 3
+const HEALTH_RETRY_DELAY_MS = 2000
 
 function normalizePath(path, fallback) {
   const candidate = (path || fallback || '').trim()
@@ -25,13 +27,52 @@ function resolveUrl(pathOrUrl) {
   return `${API_BASE_URL}${pathOrUrl}`
 }
 
-function formatApiError(error, defaultMessage) {
-  if (
+function isAbortError(error) {
+  return Boolean(
     axios.isCancel(error) ||
-    error?.code === 'ERR_CANCELED' ||
-    error?.name === 'CanceledError' ||
-    error?.name === 'AbortError'
-  ) {
+      error?.code === 'ERR_CANCELED' ||
+      error?.name === 'CanceledError' ||
+      error?.name === 'AbortError'
+  )
+}
+
+function classifyHealthError(error) {
+  if (error?.response?.status) {
+    return `HTTP ${error.response.status}`
+  }
+  if (error?.code === 'ECONNABORTED') {
+    return 'timeout'
+  }
+  return 'network error / CORS'
+}
+
+function sleepWithSignal(ms, signal) {
+  return new Promise((resolve, reject) => {
+    if (signal?.aborted) {
+      reject(new DOMException('Aborted', 'AbortError'))
+      return
+    }
+    const timer = setTimeout(() => {
+      cleanup()
+      resolve()
+    }, ms)
+
+    function onAbort() {
+      clearTimeout(timer)
+      cleanup()
+      reject(new DOMException('Aborted', 'AbortError'))
+    }
+
+    function cleanup() {
+      signal?.removeEventListener('abort', onAbort)
+    }
+
+    signal?.addEventListener('abort', onAbort, { once: true })
+  })
+}
+
+function formatApiError(error, defaultMessage) {
+  if (isAbortError(error)) {
     const cancelErr = new Error('Detection cancelled.', { cause: error })
     cancelErr.isCanceled = true
     return cancelErr
@@ -69,25 +110,80 @@ function formatApiError(error, defaultMessage) {
   })
 }
 
-// Check backend health and loaded models
+// Check backend health and loaded models (with retries for cold starts)
 export async function checkBackendHealth(signal) {
-  try {
-    const response = await axios.get(`${API_BASE_URL}/health`, {
-      timeout: HEALTH_TIMEOUT_MS,
-      signal,
-    })
-    return {
-      reachable: true,
-      ...response.data,
+  const url = `${API_BASE_URL}/health`
+  let lastReason = 'network error / CORS'
+
+  for (let attempt = 1; attempt <= HEALTH_MAX_ATTEMPTS; attempt++) {
+    if (signal?.aborted) {
+      return {
+        reachable: false,
+        model_loaded: false,
+        scaler_loaded: false,
+        shap_loaded: false,
+        image_model_loaded: false,
+        error: 'aborted',
+        url,
+      }
     }
-  } catch {
-    return {
-      reachable: false,
-      model_loaded: false,
-      scaler_loaded: false,
-      shap_loaded: false,
-      image_model_loaded: false,
+
+    try {
+      const response = await axios.get(url, {
+        timeout: HEALTH_TIMEOUT_MS,
+        signal,
+      })
+      return {
+        reachable: true,
+        ...response.data,
+        error: null,
+        url,
+      }
+    } catch (error) {
+      if (isAbortError(error)) {
+        return {
+          reachable: false,
+          model_loaded: false,
+          scaler_loaded: false,
+          shap_loaded: false,
+          image_model_loaded: false,
+          error: 'aborted',
+          url,
+        }
+      }
+
+      lastReason = classifyHealthError(error)
+
+      if (attempt < HEALTH_MAX_ATTEMPTS) {
+        try {
+          await sleepWithSignal(HEALTH_RETRY_DELAY_MS, signal)
+        } catch {
+          return {
+            reachable: false,
+            model_loaded: false,
+            scaler_loaded: false,
+            shap_loaded: false,
+            image_model_loaded: false,
+            error: 'aborted',
+            url,
+          }
+        }
+      }
     }
+  }
+
+  console.warn(
+    `AgriShield backend health check failed (${url}): ${lastReason}`
+  )
+
+  return {
+    reachable: false,
+    model_loaded: false,
+    scaler_loaded: false,
+    shap_loaded: false,
+    image_model_loaded: false,
+    error: lastReason,
+    url,
   }
 }
 

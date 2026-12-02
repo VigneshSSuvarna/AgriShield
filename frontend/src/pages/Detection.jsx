@@ -31,9 +31,9 @@ function Detection({
   onDetect,
   onCancel,
   onPreviewDemo,
+  onRetryHealth,
   isLoading = false,
   error = '',
-  backendReady = false,
   backendHealth = { checked: false, reachable: false, image_model_loaded: false },
 }) {
   const [photo, setPhoto] = useState(null)
@@ -364,7 +364,7 @@ function Detection({
             <button
               type="button"
               onClick={handleDetectClick}
-              disabled={!photo || isLoading || !backendReady}
+              disabled={!photo || isLoading}
               className="flex flex-1 items-center justify-center gap-2 rounded-md bg-accent px-6 py-4 text-base font-semibold text-card transition-colors duration-200 hover:bg-accent-hover disabled:cursor-not-allowed disabled:bg-rule disabled:text-ink-faint"
             >
               {isLoading && (
@@ -404,9 +404,30 @@ function Detection({
           </div>
 
           {backendHealth.checked && !backendHealth.reachable && (
-            <p className="text-center text-xs font-medium text-disease">
-              Backend not reachable
-            </p>
+            <div
+              className="text-center text-xs font-medium text-disease"
+              title={
+                backendHealth.url
+                  ? `Tried: ${backendHealth.url}${backendHealth.error ? ` (${backendHealth.error})` : ''}`
+                  : undefined
+              }
+            >
+              <span>Backend not reachable</span>
+              {onRetryHealth && (
+                <button
+                  type="button"
+                  onClick={onRetryHealth}
+                  className="ml-2 underline hover:text-ink"
+                >
+                  Retry
+                </button>
+              )}
+              {backendHealth.url && (
+                <span className="mt-0.5 block font-mono text-[11px] font-normal text-ink-faint">
+                  {backendHealth.url}
+                </span>
+              )}
+            </div>
           )}
 
           {backendHealth.checked &&

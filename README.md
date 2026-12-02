@@ -146,3 +146,15 @@ npm run lint
 ## Known Limitations
 - **Closed-set image classifier:** `best_agri_finetuned.keras` is trained on 9 leaf classes (`Tomato`, `Potato`, `Corn`) without a dedicated "non-leaf" or "blurry" rejection class, so out-of-distribution or heavily blurred photos may still receive a high-confidence prediction.
 - **Optional sensor model:** `backend/models/sensor_model.joblib` and `backend/models/sensor_scaler.joblib` are not bundled in the repository; `/diagnose` returns `503 Model not loaded` until trained sensor artifacts are provided.
+
+---
+
+## Troubleshooting: Backend not reachable
+
+1. **Run `uvicorn` from the repository root (`AgriShield/`):**
+   Do not start `uvicorn` from inside `backend/`. Run `uvicorn backend.main:app --reload --host 127.0.0.1 --port 8000` from the repo root, or use `run_backend.bat` (Windows) / `./run_backend.sh` (Mac/Linux).
+2. **Verify the health endpoint:**
+   Open [http://127.0.0.1:8000/health](http://127.0.0.1:8000/health) in your browser. A healthy backend returns HTTP `200` with `"image_model_loaded": true`.
+3. **Deployed frontend (Vercel):**
+   In your Vercel project settings, set `VITE_API_URL` to your deployed backend URL (for example, your Render service URL) and redeploy so the frontend does not fall back to `http://127.0.0.1:8000`.
+

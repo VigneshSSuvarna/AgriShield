@@ -57,21 +57,6 @@ def _load_class_names(path_str: Optional[str]) -> Optional[List[str]]:
     return list(data) if isinstance(data, list) else None
 
 
-def _build_shap_explainer(model: Any, background_data: Any = None) -> Any:
-    """Create a SHAP explainer once at startup if model and shap are available."""
-    if model is None:
-        return None
-    try:
-        import shap
-
-        if background_data is not None:
-            return shap.Explainer(model, background_data)
-        return shap.Explainer(model)
-    except Exception as exc:
-        logger.warning("SHAP explainer skipped (%s).", type(exc).__name__)
-        return None
-
-
 def _validate_sensor_artifacts(
     model: Any,
     scaler: Any,
@@ -111,6 +96,7 @@ def _load_image_model(model_path: Path) -> Any:
     if not model_path.exists():
         return None
     os.environ.setdefault("KERAS_BACKEND", "torch")
+    os.environ.setdefault("KERAS_HOME", str(BACKEND_DIR / ".keras"))
     import keras
     return keras.models.load_model(model_path, compile=False)
 
@@ -174,13 +160,13 @@ async def lifespan(app: FastAPI):
     model_path = Path(
         os.getenv(
             "SENSOR_MODEL_PATH",
-            REPO_ROOT / "models" / "ensemble" / "pest_prediction" / "ensemble_model.joblib",
+            BACKEND_DIR / "models" / "sensor_model.joblib",
         )
     )
     scaler_path = Path(
         os.getenv(
             "SENSOR_SCALER_PATH",
-            REPO_ROOT / "models" / "ensemble" / "pest_prediction" / "scaler.joblib",
+            BACKEND_DIR / "models" / "sensor_scaler.joblib",
         )
     )
     feature_order_env = os.getenv("SENSOR_FEATURE_ORDER", "").strip()
@@ -192,14 +178,46 @@ async def lifespan(app: FastAPI):
         app.state.feature_order = list(DEFAULT_FEATURE_ORDER)
 
     app.state.class_names = _load_class_names(os.getenv("SENSOR_CLASS_NAMES_PATH"))
-    app.state.model = joblib.load(model_path) if model_path.exists() else None
-    app.state.scaler = joblib.load(scaler_path) if scaler_path.exists() else None
-    _validate_sensor_artifacts(
-        app.state.model,
-        app.state.scaler,
-        app.state.feature_order,
-        app.state.class_names,
-    )
+
+    try:
+        app.state.model = joblib.load(model_path) if model_path.exists() else None
+    except Exception as exc:
+        logger.warning(
+            "Sensor model failed to load from %s (%s: %s); skipping.",
+            model_path,
+            type(exc).__name__,
+            exc,
+        )
+        app.state.model = None
+
+    try:
+        app.state.scaler = joblib.load(scaler_path) if scaler_path.exists() else None
+    except Exception as exc:
+        logger.warning(
+            "Sensor scaler failed to load from %s (%s: %s); skipping.",
+            scaler_path,
+            type(exc).__name__,
+            exc,
+        )
+        app.state.scaler = None
+
+    try:
+        _validate_sensor_artifacts(
+            app.state.model,
+            app.state.scaler,
+            app.state.feature_order,
+            app.state.class_names,
+        )
+    except Exception as exc:
+        logger.warning(
+            "Sensor artifact validation failed (%s: %s); disabling sensor model.",
+            type(exc).__name__,
+            exc,
+        )
+        app.state.model = None
+        app.state.scaler = None
+        app.state.shap_explainer = None
+
     app.state.shap_explainer = _build_shap_explainer(app.state.model)
 
     image_model_path = Path(
@@ -224,6 +242,14 @@ async def lifespan(app: FastAPI):
     except Exception as exc:
         logger.error("Failed to load image model from %s: %s", image_model_path, exc)
         app.state.image_model = None
+
+    startup_summary = (
+        f"Startup: image_model={app.state.image_model is not None} "
+        f"sensor_model={app.state.model is not None} "
+        f"scaler={app.state.scaler is not None} "
+        f"shap={app.state.shap_explainer is not None}"
+    )
+    logger.warning(startup_summary)
 
     yield
 
@@ -274,7 +300,7 @@ app = FastAPI(title="AgriShield Diagnosis API", lifespan=lifespan)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=_get_allowed_origins(),
-    allow_origin_regex=r"^https://.*\.vercel\.app$",
+    allow_origin_regex=r"^(https://.*\.vercel\.app|https?://(localhost|127\.0\.0\.1)(:\d+)?)$",
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
