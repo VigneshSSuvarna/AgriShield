@@ -61,7 +61,7 @@ def load_task_data(
     if not DATA_PATH.is_file():
         raise FileNotFoundError(
             f"Processed data is missing: {DATA_PATH}. "
-            "Run backend/ml_engine/process_crop_pest.py first."
+            "Run backend/ml_engine/training/process_crop_pest.py first."
         )
 
     data = pd.read_csv(DATA_PATH)

@@ -4,7 +4,7 @@ from pathlib import Path
 import pandas as pd
 
 
-ROOT = Path(__file__).resolve().parents[2]
+ROOT = Path(__file__).resolve().parents[3]
 RAW_DIR = ROOT / "data" / "raw" / "crop_pest"
 OUTPUT_PATH = ROOT / "data" / "processed" / "processed_crop_pest.csv"
 

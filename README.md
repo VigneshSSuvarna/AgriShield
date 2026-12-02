@@ -56,11 +56,18 @@ AgriShield/
 │   ├── schemas.py                  # Pydantic request/response schemas
 │   ├── shap_explainer.py           # SHAP feature attribution helper
 │   ├── llm_formatter/              # LLM + deterministic Markdown report formatter
-│   ├── ml_engine/                  # Training, evaluation, and sensor prediction scripts
-│   ├── xai_rules/                  # R1-R10 agronomic truth-table rules & tests
-│   └── tests/                      # API unit/integration tests
+│   ├── ml_engine/
+│   │   ├── predict.py              # Sensor diagnosis inference helper
+│   │   ├── ensemble/               # Sensor/pest ensemble training & prediction
+│   │   ├── training/               # Dataset prep & CNN training/evaluation scripts
+│   │   └── diagnostics/            # Dataset inspection & error analysis scripts
+│   ├── xai_rules/                  # R1-R10 agronomic truth-table rules
+│   ├── tests/                      # API, XAI truth-table, and LLM fallback tests
+│   ├── requirements.txt            # Runtime API dependencies
+│   └── requirements-train.txt      # Training & diagnostic dependencies (-r requirements.txt)
 ├── data/
-│   └── processed/                  # Split metadata and processed crop/pest CSV
+│   ├── processed/                  # Split metadata and processed crop/pest CSV
+│   └── reports/                    # Dataset inspection report (dataset_report.txt)
 ├── frontend/
 │   ├── src/
 │   │   ├── App.jsx                 # Page state, health check, detection orchestration
@@ -87,7 +94,8 @@ From the repository root (`AgriShield/`):
 
 ```bash
 pip install -r backend/requirements.txt
-pip install keras h5py torch pillow joblib numpy scikit-learn
+# Optional, for training/diagnostic scripts only:
+# pip install -r backend/requirements-train.txt
 ```
 
 Optional environment configuration (`backend/.env`, see `backend/.env.example`):

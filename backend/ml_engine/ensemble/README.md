@@ -16,7 +16,7 @@ From the repository root, install `backend/requirements.txt`, then run:
 
 ```powershell
 python -m pip install -r backend\requirements.txt
-python backend\ml_engine\process_crop_pest.py
+python backend\ml_engine\training\process_crop_pest.py
 python -m backend.ml_engine.ensemble.tune_optuna --task all --trials 20
 python -m backend.ml_engine.ensemble.train_ensemble --task all
 ```
