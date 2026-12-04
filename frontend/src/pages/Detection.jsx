@@ -31,9 +31,9 @@ function Detection({
   onDetect,
   onCancel,
   onPreviewDemo,
+  onRetryHealth,
   isLoading = false,
   error = '',
-  backendReady = false,
   backendHealth = { checked: false, reachable: false, image_model_loaded: false },
 }) {
   const [photo, setPhoto] = useState(null)
@@ -129,17 +129,14 @@ function Detection({
   }
 
   function handleDetectClick() {
-  setSensorError('')
-
-  const { valid, payload, message } = buildValidatedSensorPayload()
-
-  if (!valid) {
-    setSensorError(message)
-    return
+    setSensorError('')
+    const { valid, payload, message } = buildValidatedSensorPayload()
+    if (!valid) {
+      setSensorError(message)
+      return
+    }
+    onDetect(photo?.file, payload)
   }
-
-  onDetect(photo?.file, payload)
-}
 
   return (
     <main className="animate-page-enter mx-auto max-w-4xl px-4 py-8 sm:px-6 sm:py-12">
@@ -283,8 +280,7 @@ function Detection({
           </figure>
         )}
 
-        
-{/* Optional Collapsible Field Sensor Readings */}
+        {/* Optional Collapsible Field Sensor Readings */}
         <div className="mt-6 rounded-md border border-rule bg-paper">
           <button
             type="button"
@@ -340,50 +336,17 @@ function Detection({
           )}
         </div>
 
-        {/* AI Analysis Loading Skeleton */}
-{isLoading && (
-  <section
-    role="status"
-    aria-live="polite"
-    aria-label="Analyzing leaf photograph"
-    className="mt-6 rounded-lg border border-rule bg-paper-alt p-5 sm:p-6"
-  >
-    <div className="mb-5 flex items-center gap-3">
-      <div className="h-3 w-3 animate-pulse rounded-full bg-accent" />
-
-      <div>
-        <h3 className="font-serif text-lg font-semibold text-ink">
-          Analyzing Leaf Photograph
-        </h3>
-
-        <p className="mt-1 text-sm text-ink-muted">
-          Processing image and preparing AI diagnosis...
-        </p>
-      </div>
-    </div>
-
-    <div
-      className="grid animate-pulse gap-4 sm:grid-cols-2"
-      aria-hidden="true"
-    >
-      {/* Image analysis placeholder */}
-      <div className="h-36 rounded-md bg-rule/60" />
-
-      {/* Prediction result placeholders */}
-      <div className="space-y-4 rounded-md border border-rule bg-card p-4">
-        <div className="h-3 w-20 rounded bg-rule" />
-        <div className="h-6 w-3/4 rounded bg-rule" />
-        <div className="h-3 w-28 rounded bg-rule" />
-        <div className="h-3 w-full rounded-full bg-rule" />
-      </div>
-    </div>
-
-    <p className="mt-4 text-center text-xs text-ink-muted">
-      Please keep this page open while the image is being analyzed.
-    </p>
-  </section>
-)}
-
+        {/* Loading */}
+        {isLoading && (
+          <div
+            role="status"
+            aria-live="polite"
+            className="mt-5 flex items-center justify-center gap-2.5 rounded border border-rule bg-paper-alt px-4 py-3 text-center font-mono text-xs font-medium uppercase tracking-wider text-ink"
+          >
+            <span className="h-2 w-2 rounded-full bg-accent" aria-hidden="true" />
+            Analyzing your leaf photograph...
+          </div>
+        )}
 
         {/* Backend Error */}
         {error && (
@@ -401,7 +364,7 @@ function Detection({
             <button
               type="button"
               onClick={handleDetectClick}
-              disabled={!photo || isLoading || !backendReady}
+              disabled={!photo || isLoading}
               className="flex flex-1 items-center justify-center gap-2 rounded-md bg-accent px-6 py-4 text-base font-semibold text-card transition-colors duration-200 hover:bg-accent-hover disabled:cursor-not-allowed disabled:bg-rule disabled:text-ink-faint"
             >
               {isLoading && (
@@ -441,9 +404,30 @@ function Detection({
           </div>
 
           {backendHealth.checked && !backendHealth.reachable && (
-            <p className="text-center text-xs font-medium text-disease">
-              Backend not reachable
-            </p>
+            <div
+              className="text-center text-xs font-medium text-disease"
+              title={
+                backendHealth.url
+                  ? `Tried: ${backendHealth.url}${backendHealth.error ? ` (${backendHealth.error})` : ''}`
+                  : undefined
+              }
+            >
+              <span>Backend not reachable</span>
+              {onRetryHealth && (
+                <button
+                  type="button"
+                  onClick={onRetryHealth}
+                  className="ml-2 underline hover:text-ink"
+                >
+                  Retry
+                </button>
+              )}
+              {backendHealth.url && (
+                <span className="mt-0.5 block font-mono text-[11px] font-normal text-ink-faint">
+                  {backendHealth.url}
+                </span>
+              )}
+            </div>
           )}
 
           {backendHealth.checked &&
