@@ -5,15 +5,42 @@ import {
   UploadIcon,
 } from '../components/BotanicalIcons'
 
+const SENSOR_FIELDS = [
+  { key: 'N', label: 'N (mg/kg)', min: 0, max: 500, step: 'any' },
+  { key: 'P', label: 'P (mg/kg)', min: 0, max: 500, step: 'any' },
+  { key: 'K', label: 'K (mg/kg)', min: 0, max: 500, step: 'any' },
+  { key: 'Soil_pH', label: 'Soil pH', min: 0, max: 14, step: '0.1' },
+  { key: 'Temp', label: 'Temp (°C)', min: -30, max: 70, step: '0.1' },
+  { key: 'Humidity', label: 'Humidity (%)', min: 0, max: 100, step: '0.1' },
+  { key: 'Moisture', label: 'Moisture (%)', min: 0, max: 100, step: '0.1' },
+  { key: 'Rainfall', label: 'Rainfall (mm)', min: 0, max: 5000, step: '0.1' },
+]
+
+const INITIAL_SENSORS = {
+  N: '',
+  P: '',
+  K: '',
+  Soil_pH: '',
+  Temp: '',
+  Humidity: '',
+  Moisture: '',
+  Rainfall: '',
+}
+
 function Detection({
   onDetect,
+  onCancel,
   onPreviewDemo,
   isLoading = false,
   error = '',
   backendReady = false,
+  backendHealth = { checked: false, reachable: false, image_model_loaded: false },
 }) {
   const [photo, setPhoto] = useState(null)
   const [fileError, setFileError] = useState('')
+  const [showSensors, setShowSensors] = useState(false)
+  const [sensors, setSensors] = useState(INITIAL_SENSORS)
+  const [sensorError, setSensorError] = useState('')
 
   // Release temporary image URLs when no longer needed
   useEffect(() => {
@@ -66,6 +93,54 @@ function Detection({
     setFileError('')
   }
 
+  function handleSensorChange(key, value) {
+    setSensors((prev) => ({ ...prev, [key]: value }))
+    if (sensorError) setSensorError('')
+  }
+
+  function buildValidatedSensorPayload() {
+    const anyFilled = SENSOR_FIELDS.some(
+      (f) => String(sensors[f.key]).trim() !== ''
+    )
+    if (!anyFilled) {
+      return { valid: true, payload: null }
+    }
+
+    const payload = {}
+    for (const field of SENSOR_FIELDS) {
+      const raw = String(sensors[field.key]).trim()
+      if (raw === '') {
+        return {
+          valid: false,
+          message: `Please fill all sensor fields or leave them all empty (missing ${field.label}).`,
+        }
+      }
+      const num = Number(raw)
+      if (!Number.isFinite(num) || num < field.min || num > field.max) {
+        return {
+          valid: false,
+          message: `${field.label} must be between ${field.min} and ${field.max}.`,
+        }
+      }
+      payload[field.key] = num
+    }
+
+    return { valid: true, payload }
+  }
+
+  function handleDetectClick() {
+  setSensorError('')
+
+  const { valid, payload, message } = buildValidatedSensorPayload()
+
+  if (!valid) {
+    setSensorError(message)
+    return
+  }
+
+  onDetect(photo?.file, payload)
+}
+
   return (
     <main className="animate-page-enter mx-auto max-w-4xl px-4 py-8 sm:px-6 sm:py-12">
 
@@ -105,7 +180,7 @@ function Detection({
 
             <input
               type="file"
-              accept="image/jpeg,image/png"
+              accept="image/*"
               capture="environment"
               onChange={handleImage}
               disabled={isLoading}
@@ -209,7 +284,63 @@ function Detection({
         )}
 
         
-{/* AI Analysis Loading Skeleton */}
+{/* Optional Collapsible Field Sensor Readings */}
+        <div className="mt-6 rounded-md border border-rule bg-paper">
+          <button
+            type="button"
+            onClick={() => setShowSensors((prev) => !prev)}
+            aria-expanded={showSensors}
+            className="flex w-full items-center justify-between gap-3 px-4 py-3 text-left text-sm font-medium text-ink transition-colors duration-150 hover:bg-paper-alt/60"
+          >
+            <span>Add field sensor readings</span>
+            <span className="font-mono text-xs text-ink-muted">
+              {showSensors ? '−' : '+'}
+            </span>
+          </button>
+
+          {showSensors && (
+            <div className="border-t border-rule p-4">
+              <p className="mb-3 text-xs text-ink-muted">
+                Optional. Leave empty for image-only detection, or enter all 8
+                field readings to include sensor and agronomic rule analysis.
+              </p>
+
+              <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+                {SENSOR_FIELDS.map((field) => (
+                  <label key={field.key} className="block">
+                    <span className="block font-mono text-[11px] uppercase tracking-wider text-ink-muted">
+                      {field.label}
+                    </span>
+                    <input
+                      type="number"
+                      min={field.min}
+                      max={field.max}
+                      step={field.step}
+                      value={sensors[field.key]}
+                      onChange={(e) =>
+                        handleSensorChange(field.key, e.target.value)
+                      }
+                      disabled={isLoading}
+                      placeholder={`${field.min}–${field.max}`}
+                      className="mt-1 w-full rounded border border-rule-strong bg-card px-3 py-2 font-mono text-xs text-ink placeholder:text-ink-faint focus:border-accent focus:outline-none focus:ring-2 focus:ring-accent/20 disabled:opacity-50"
+                    />
+                  </label>
+                ))}
+              </div>
+
+              {sensorError && (
+                <p
+                  role="alert"
+                  className="mt-3 rounded border border-disease/30 border-l-4 border-l-disease bg-disease-soft px-3 py-2 text-xs font-medium text-disease"
+                >
+                  {sensorError}
+                </p>
+              )}
+            </div>
+          )}
+        </div>
+
+        {/* AI Analysis Loading Skeleton */}
 {isLoading && (
   <section
     role="status"
@@ -266,21 +397,62 @@ function Detection({
 
         <div className="mt-6 space-y-3 border-t border-rule pt-6">
           {/* Real AI Detection */}
-          <button
-            type="button"
-            onClick={() => onDetect(photo?.file)}
-            disabled={!photo || isLoading || !backendReady}
-            className="w-full rounded-md bg-accent px-6 py-4 text-base font-semibold text-card transition-colors duration-200 hover:bg-accent-hover disabled:cursor-not-allowed disabled:bg-rule disabled:text-ink-faint"
-          >
-            {isLoading ? 'Analyzing Image...' : 'Detect Disease'}
-          </button>
+          <div className="flex flex-col gap-2 sm:flex-row">
+            <button
+              type="button"
+              onClick={handleDetectClick}
+              disabled={!photo || isLoading || !backendReady}
+              className="flex flex-1 items-center justify-center gap-2 rounded-md bg-accent px-6 py-4 text-base font-semibold text-card transition-colors duration-200 hover:bg-accent-hover disabled:cursor-not-allowed disabled:bg-rule disabled:text-ink-faint"
+            >
+              {isLoading && (
+                <svg
+                  className="h-4 w-4 animate-spin"
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  aria-hidden="true"
+                >
+                  <circle
+                    className="opacity-25"
+                    cx="12"
+                    cy="12"
+                    r="10"
+                    stroke="currentColor"
+                    strokeWidth="3"
+                  />
+                  <path
+                    className="opacity-75"
+                    fill="currentColor"
+                    d="M4 12a8 8 0 018-8v3a5 5 0 00-5 5H4z"
+                  />
+                </svg>
+              )}
+              <span>{isLoading ? 'Analyzing Image...' : 'Detect Disease'}</span>
+            </button>
 
-          {!backendReady && (
-            <p className="text-center text-xs text-caution">
-              Real detection will be available when the image-based
-              backend API is connected.
+            {isLoading && onCancel && (
+              <button
+                type="button"
+                onClick={onCancel}
+                className="rounded-md border border-rule-strong bg-paper px-5 py-4 text-sm font-semibold text-ink transition-colors duration-200 hover:bg-paper-alt"
+              >
+                Cancel
+              </button>
+            )}
+          </div>
+
+          {backendHealth.checked && !backendHealth.reachable && (
+            <p className="text-center text-xs font-medium text-disease">
+              Backend not reachable
             </p>
           )}
+
+          {backendHealth.checked &&
+            backendHealth.reachable &&
+            !backendHealth.image_model_loaded && (
+              <p className="text-center text-xs font-medium text-caution">
+                Image model not loaded on backend
+              </p>
+            )}
 
           {/* Sample Result */}
           <button

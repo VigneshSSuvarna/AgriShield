@@ -1,9 +1,18 @@
-import ImageRulePanel from '../components/ImageRulePanel'
-import { getImageRulesMarkdown } from '../utils/imageRules'
 import { useEffect, useRef } from 'react'
 import { diseases } from '../data/diseases'
+import TruthTableCard from '../components/TruthTableCard'
 import GradCamPanel from '../components/GradCamPanel'
+import ImageRulePanel from '../components/ImageRulePanel'
+import { getImageRulesMarkdown } from '../utils/imageRules'
 import MarkdownReport from '../components/MarkdownReport'
+
+function formatClassLabel(rawLabel) {
+  const matched = diseases.find((item) => item.modelLabel === rawLabel)
+  if (matched) {
+    return `${matched.crop} — ${matched.name}`
+  }
+  return String(rawLabel || '').replaceAll('___', ' — ').replaceAll('_', ' ')
+}
 
 function Results({
   image,
@@ -13,7 +22,7 @@ function Results({
 }) {
   const imageRef = useRef(null)
 
-  // Display the uploaded leaf photograph.
+  // Display the uploaded leaf photograph
   useEffect(() => {
     if (!image || !imageRef.current) return
 
@@ -25,15 +34,19 @@ function Results({
     }
   }, [image])
 
-  // Sample data used only in demonstration mode.
+  // Mock result for frontend demonstration
   const demoPrediction = {
     prediction: 'Tomato___Late_blight',
     confidence: 94,
   }
 
-  const result = isDemo ? demoPrediction : prediction || {}
+  const result = isDemo
+    ? demoPrediction
+    : prediction || {}
 
-  // Match the model's class label to the disease library.
+  const isLowConfidence = Boolean(!isDemo && result.is_low_confidence)
+
+  // Match prediction to the disease library
   const disease = diseases.find(
     (item) => item.modelLabel === result.prediction
   )
@@ -46,58 +59,83 @@ function Results({
     result.prediction ||
     'Unknown Condition'
 
-  const status = disease
-    ? disease.healthy
-      ? 'Healthy'
-      : 'Diseased'
-    : 'Unconfirmed'
+  const status = isLowConfidence
+    ? 'Uncertain'
+    : disease
+      ? disease.healthy
+        ? 'Healthy'
+        : 'Diseased'
+      : 'Unconfirmed'
 
-  // CNN confidence is already expressed as a percentage.
+  // Convert model confidence to a percentage
   const rawConfidence =
     result.confidence != null
       ? Number(result.confidence)
       : NaN
 
-  const confidence =
-    Number.isFinite(rawConfidence) &&
-    rawConfidence >= 0 &&
-    rawConfidence <= 100
-      ? rawConfidence
-      : null
+  const confidence = Number.isFinite(rawConfidence)
+    ? Math.max(
+        0,
+        Math.min(
+          100,
+          rawConfidence
+        )
+      )
+    : null
 
-  const confidenceText =
-    confidence !== null
-      ? `${confidence.toFixed(2)}%`
-      : 'Not available'
+  // Top-3 probabilities from real backend response
+  const topProbabilities =
+    !isDemo && result.probabilities && typeof result.probabilities === 'object'
+      ? Object.entries(result.probabilities)
+          .map(([label, prob]) => [label, Number(prob)])
+          .filter(([, prob]) => Number.isFinite(prob))
+          .sort((a, b) => b[1] - a[1])
+          .slice(0, 3)
+      : []
 
-  // Symptoms, cause and management information.
+  // Symptoms
   const symptoms = Array.isArray(result.symptoms)
     ? result.symptoms
     : disease?.symptoms || []
 
+  // Disease cause
   const cause =
     result.cause ||
     disease?.cause ||
     'Information not available'
 
-  const recommendations = Array.isArray(result.recommendations)
+  // Management recommendations
+  const recommendations = Array.isArray(
+    result.recommendations
+  )
     ? result.recommendations
     : disease?.management || []
 
-  // General verification information.
-  // This does not depend on sensor inputs or truth tables.
-  const backendVerification =
-    result.verification_status ?? result.verification
+  // Actual backend verification, if supplied
+  const verification = isDemo
+    ? 'Not performed - demonstration'
+    : result.verification_status ||
+      result.logic_status ||
+      result.verification ||
+      (Array.isArray(result.truth_table_flags) && result.truth_table_flags.length > 0
+        ? 'Evaluated from submitted field sensor readings'
+        : 'Not provided by the backend.')
 
-  const verification =
-    isDemo
-      ? 'Not performed — demonstration mode.'
-      : typeof backendVerification === 'string' &&
-          backendVerification.trim()
-        ? backendVerification.trim()
-        : 'Not provided by the backend.'
+  // Optional backend logic flags (only present when sensors were submitted)
+  const logicFlags =
+    !isDemo && Array.isArray(result.truth_table_flags)
+      ? result.truth_table_flags
+      : []
 
-  // Format information for the Markdown report.
+  // Optional SHAP drivers (only present when sensors were submitted and SHAP succeeded)
+  const shapDrivers =
+    !isDemo &&
+    result.shap_available &&
+    Array.isArray(result.shap_drivers)
+      ? result.shap_drivers
+      : []
+
+  // Format information as Markdown (used only for demo mode)
   const symptomsMarkdown =
     symptoms.length > 0
       ? symptoms.map((item) => `- ${item}`).join('\n')
@@ -109,6 +147,11 @@ function Results({
           .map((item) => `- ${item}`)
           .join('\n')
       : 'No recommendations available.'
+
+  const confidenceText =
+    confidence !== null
+      ? `${confidence.toFixed(2)}%`
+      : 'Not available'
 
   const generatedMarkdown = `
 ## Diagnosis Summary
@@ -140,26 +183,31 @@ ${cause}
 
 ${recommendationsMarkdown}
 
-## Verification Information
+## Logic Verification
 
 ${verification}
 `
 
-  // Prefer the backend's report when available.
-  const markdown =
-    !isDemo &&
-    typeof result.markdown_metrics === 'string' &&
-    result.markdown_metrics.trim()
+  // Only show MarkdownReport in demo mode or when backend returned markdown_metrics
+  const markdown = isDemo
+    ? generatedMarkdown
+    : typeof result.markdown_metrics === 'string' &&
+        result.markdown_metrics.trim()
       ? result.markdown_metrics
-      : generatedMarkdown
+      : isLowConfidence
+        ? `## Low Confidence
 
-  // Heatmap is optional and is not shown for demo predictions.
+${result.message || 'Please retake a clearer leaf photograph.'}`
+        : generatedMarkdown
+
   const heatmap = isDemo
     ? null
     : result.heatmap ?? result.image_analysis?.heatmap ?? null
-    const markdownWithRules = `${markdown.trim()}
 
-${getImageRulesMarkdown(result, heatmap)}`
+  const markdownWithRules = [
+    markdown,
+    getImageRulesMarkdown(result, heatmap),
+  ].filter(Boolean).join('\n\n')
 
   return (
     <main className="animate-page-enter mx-auto max-w-6xl px-4 py-8 sm:px-6 sm:py-12">
@@ -175,30 +223,40 @@ ${getImageRulesMarkdown(result, heatmap)}`
         </h1>
 
         <p className="mt-2.5 max-w-2xl text-base text-ink-muted">
-          View the predicted crop condition, confidence,
-          symptoms and management recommendations.
+          View the predicted crop condition, symptoms,
+          recommendations and logical rule information.
         </p>
       </div>
 
-      {/* Demonstration warning */}
+      {/* Sample mode warning */}
       {isDemo && (
         <div
           role="status"
           className="mt-6 rounded border border-caution/30 border-l-4 border-l-caution bg-caution-soft px-4 py-3.5 text-sm text-ink"
         >
-          <strong className="font-semibold">
-            Demonstration Mode:
-          </strong>{' '}
-          This report contains sample data. The uploaded
-          photograph has not been analyzed by AI.
+          <strong className="font-semibold">Demonstration Mode:</strong> This report
+          contains sample data. The uploaded photograph
+          has not been analyzed by AI.
         </div>
       )}
 
-      {/* Uploaded photo and diagnosis report */}
+      {/* Optional sensor analysis notice if sensor endpoint failed/not loaded */}
+      {!isDemo && result.sensor_error && (
+        <div
+          role="status"
+          className="mt-6 rounded border border-caution/30 border-l-4 border-l-caution bg-caution-soft px-4 py-3 text-sm text-ink"
+        >
+          <strong className="font-semibold">Sensor analysis skipped:</strong>{' '}
+          {result.sensor_error}
+        </div>
+      )}
+
+      {/* Main result: Specimen photo beside Diagnosis Report Sheet */}
       <section className="mt-8 grid gap-6 lg:grid-cols-12">
 
         {/* Uploaded photograph */}
         <article className="flex flex-col rounded-lg border border-rule bg-card p-5 sm:p-6 lg:col-span-5">
+
           <h2 className="border-b border-rule pb-3 font-serif text-lg font-semibold text-ink">
             Uploaded Leaf
           </h2>
@@ -220,172 +278,307 @@ ${getImageRulesMarkdown(result, heatmap)}`
           <p className="mt-3 break-all font-mono text-xs text-ink-muted">
             {image?.name || ''}
           </p>
+
         </article>
 
-        {/* Prediction details */}
+        {/* Prediction details (Diagnosis Report Sheet) */}
         <article className="flex flex-col justify-between rounded-lg border border-rule bg-card p-5 sm:p-8 lg:col-span-7">
-          <div>
-            <div className="flex flex-wrap items-center justify-between gap-3 border-b border-rule pb-4">
-              <span
-                className={`inline-flex items-center rounded border px-3 py-1 font-mono text-xs font-semibold uppercase tracking-wider ${
-                  status === 'Healthy'
-                    ? 'border-healthy/30 bg-healthy-soft text-healthy'
-                    : status === 'Diseased'
-                      ? 'border-disease/30 bg-disease-soft text-disease'
-                      : 'border-rule bg-paper-alt text-ink-muted'
-                }`}
-              >
-                {status}
-              </span>
 
-              <div className="text-right">
-                <p className="font-mono text-[11px] uppercase tracking-wider text-ink-faint">
-                  Crop
-                </p>
-                <h2 className="font-serif text-lg font-semibold text-ink">
-                  {cropName}
+          {isLowConfidence ? (
+            <div role="status" className="flex flex-1 flex-col justify-between">
+              <div>
+                <div className="flex flex-wrap items-center justify-between gap-3 border-b border-rule pb-4">
+                  <span className="inline-flex items-center rounded border border-caution/30 bg-caution-soft px-3 py-1 font-mono text-xs font-semibold uppercase tracking-wider text-caution">
+                    Low Confidence
+                  </span>
+                  {result.model_version && (
+                    <span className="font-mono text-xs text-ink-faint">
+                      {result.model_version}
+                    </span>
+                  )}
+                </div>
+
+                <h2 className="mt-6 font-serif text-3xl font-semibold leading-tight text-ink">
+                  Not confident enough — retake photo
                 </h2>
+
+                <p className="mt-3 text-base leading-relaxed text-ink-muted">
+                  {result.message ||
+                    'Please retake a clearer, well-lit photograph of a single tomato, potato, or corn leaf.'}
+                </p>
+              </div>
+
+              <div className="mt-8 border-t border-rule pt-6">
+                <div className="flex items-baseline justify-between gap-3">
+                  <p className="font-mono text-xs font-medium uppercase tracking-wider text-ink-muted">
+                    Top Score
+                  </p>
+                  <span className="font-mono text-xl font-semibold text-caution">
+                    {confidenceText}
+                  </span>
+                </div>
+                <div className="mt-3 h-2 overflow-hidden rounded-full border border-rule bg-paper-alt">
+                  <div
+                    className="h-full rounded-full bg-caution transition-all duration-300"
+                    style={{ width: `${confidence ?? 0}%` }}
+                  />
+                </div>
               </div>
             </div>
+          ) : (
+            <>
+              <div>
+                <div className="flex flex-wrap items-center justify-between gap-3 border-b border-rule pb-4">
+                  <span
+                    className={`inline-flex items-center rounded border px-3 py-1 font-mono text-xs font-semibold uppercase tracking-wider ${
+                      status === 'Healthy'
+                        ? 'border-healthy/30 bg-healthy-soft text-healthy'
+                        : status === 'Diseased'
+                          ? 'border-disease/30 bg-disease-soft text-disease'
+                          : 'border-rule bg-paper-alt text-ink-muted'
+                    }`}
+                  >
+                    {status}
+                  </span>
 
-            <div className="mt-6">
-              <p className="font-mono text-xs uppercase tracking-wider text-ink-faint">
-                Detected Condition
-              </p>
+                  <div className="text-right">
+                    <p className="font-mono text-[11px] uppercase tracking-wider text-ink-faint">
+                      Crop
+                    </p>
+                    <h2 className="font-serif text-lg font-semibold text-ink">
+                      {cropName}
+                    </h2>
+                  </div>
+                </div>
 
-              <h2 className="mt-2 font-serif text-3xl font-semibold leading-tight text-ink sm:text-4xl">
-                {diseaseName}
-              </h2>
-            </div>
-          </div>
+                <div className="mt-6">
+                  <p className="font-mono text-xs uppercase tracking-wider text-ink-faint">
+                    Detected Condition
+                  </p>
 
-          {/* CNN confidence */}
-          <div className="mt-8 border-t border-rule pt-6">
-            <div className="flex items-baseline justify-between gap-3">
-              <p className="font-mono text-xs font-medium uppercase tracking-wider text-ink-muted">
-                Prediction Confidence
-              </p>
+                  <h2 className="mt-2 font-serif text-3xl font-semibold leading-tight text-ink sm:text-4xl">
+                    {diseaseName}
+                  </h2>
+                </div>
+              </div>
 
-              <span className="font-mono text-2xl font-semibold text-ink">
-                {confidenceText}
-              </span>
-            </div>
+              {/* Confidence score */}
+              <div className="mt-8 border-t border-rule pt-6">
 
-            <div className="mt-3 h-2 overflow-hidden rounded-full border border-rule bg-paper-alt">
-              <div
-                className={`h-full rounded-full transition-all duration-300 ${
-                  status === 'Healthy'
-                    ? 'bg-healthy'
-                    : status === 'Diseased'
-                      ? 'bg-accent'
-                      : 'bg-ink-muted'
-                }`}
-                style={{
-                  width: `${confidence ?? 0}%`,
-                }}
-              />
-            </div>
+                <div className="flex items-baseline justify-between gap-3">
+                  <p className="font-mono text-xs font-medium uppercase tracking-wider text-ink-muted">
+                    Prediction Confidence
+                  </p>
 
-            <p className="mt-2.5 text-xs text-ink-faint">
-              A confidence score does not guarantee
-              a correct diagnosis.
-            </p>
-          </div>
+                  <span className="font-mono text-2xl font-semibold text-ink">
+                    {confidenceText}
+                  </span>
+                </div>
+
+                <div className="mt-3 h-2 overflow-hidden rounded-full border border-rule bg-paper-alt">
+                  <div
+                    className={`h-full rounded-full transition-all duration-300 ${
+                      status === 'Healthy'
+                        ? 'bg-healthy'
+                        : status === 'Diseased'
+                          ? 'bg-accent'
+                          : 'bg-ink-muted'
+                    }`}
+                    style={{
+                      width: `${confidence ?? 0}%`,
+                    }}
+                  />
+                </div>
+
+                <p className="mt-2.5 text-xs text-ink-faint">
+                  A confidence score does not guarantee
+                  a correct diagnosis.
+                </p>
+
+              </div>
+            </>
+          )}
+
         </article>
+
       </section>
 
-      {/* Grad-CAM image explanation */}
+      {/* CNN image explanation */}
       <GradCamPanel
         image={image}
         heatmap={heatmap}
         isDemo={isDemo}
       />
+
+      {/* Image-based reasoning and truth table */}
       <ImageRulePanel
-  prediction={result}
-  heatmap={heatmap}
-  isDemo={isDemo}
-/>
+        prediction={result}
+        heatmap={heatmap}
+        isDemo={isDemo}
+      />
 
-      {/* Symptoms and recommendations */}
-      <section className="mt-8 grid gap-6 md:grid-cols-2">
+      {/* Top-3 Probabilities (shown when returned by backend) */}
+      {topProbabilities.length > 0 && (
+        <section className="mt-6 rounded-lg border border-rule bg-card p-5 sm:p-7">
+          <div className="flex flex-wrap items-baseline justify-between gap-2 border-b border-rule pb-3">
+            <h2 className="font-serif text-xl font-semibold text-ink">
+              Top Class Probabilities
+            </h2>
+            {result.model_version && (
+              <span className="font-mono text-xs text-ink-faint">
+                {result.model_version}
+              </span>
+            )}
+          </div>
 
-        <article className="rounded-lg border border-rule bg-card p-5 sm:p-7">
+          <ul className="mt-4 space-y-3">
+            {topProbabilities.map(([label, prob]) => {
+              const pct = Math.max(0, Math.min(100, (prob <= 1 ? prob * 100 : prob)))
+              return (
+                <li key={label}>
+                  <div className="flex items-baseline justify-between gap-3 text-sm">
+                    <span className="font-medium text-ink">
+                      {formatClassLabel(label)}
+                    </span>
+                    <span className="font-mono text-xs font-semibold text-ink-muted">
+                      {pct.toFixed(2)}%
+                    </span>
+                  </div>
+                  <div className="mt-1.5 h-1.5 overflow-hidden rounded-full bg-paper-alt">
+                    <div
+                      className="h-full rounded-full bg-accent/80"
+                      style={{ width: `${pct}%` }}
+                    />
+                  </div>
+                </li>
+              )
+            })}
+          </ul>
+        </section>
+      )}
+
+      {/* Symptoms, Recommendations, and Cause (hidden when low-confidence) */}
+      {!isLowConfidence && (
+        <>
+          <section className="mt-8 grid gap-6 md:grid-cols-2">
+
+            <article className="rounded-lg border border-rule bg-card p-5 sm:p-7">
+
+              <h2 className="border-b border-rule pb-3 font-serif text-xl font-semibold text-ink">
+                Common Symptoms
+              </h2>
+
+              {symptoms.length > 0 ? (
+                <ul className="mt-4 list-disc space-y-2.5 pl-5 text-sm leading-relaxed text-ink-muted marker:text-accent sm:text-base">
+                  {symptoms.map((symptom, index) => (
+                    <li key={index}>
+                      {symptom}
+                    </li>
+                  ))}
+                </ul>
+              ) : (
+                <p className="mt-4 text-sm text-ink-faint">
+                  No symptom information available.
+                </p>
+              )}
+
+            </article>
+
+            {/* Management recommendations */}
+            <article className="rounded-lg border border-rule bg-paper-alt/60 p-5 sm:p-7">
+
+              <h2 className="border-b border-rule pb-3 font-serif text-xl font-semibold text-ink">
+                Management Recommendations
+              </h2>
+
+              {recommendations.length > 0 ? (
+                <ul className="mt-4 list-disc space-y-2.5 pl-5 text-sm leading-relaxed text-ink marker:text-healthy sm:text-base">
+                  {recommendations.map((item, index) => (
+                    <li key={index}>
+                      {item}
+                    </li>
+                  ))}
+                </ul>
+              ) : (
+                <p className="mt-4 text-sm text-ink-muted">
+                  Recommendations are not available yet.
+                </p>
+              )}
+
+            </article>
+
+          </section>
+
+          {/* Cause / Condition */}
+          <section className="mt-6 rounded-lg border border-rule bg-card p-5 sm:p-7">
+
+            <h2 className="font-serif text-lg font-semibold text-ink">
+              Cause / Condition
+            </h2>
+
+            <p className="mt-2 text-sm leading-relaxed text-ink-muted sm:text-base">
+              {cause}
+            </p>
+
+          </section>
+        </>
+      )}
+
+      {/* SHAP Drivers (only shown when sensors were submitted and SHAP succeeded) */}
+      {shapDrivers.length > 0 && (
+        <section className="mt-6 rounded-lg border border-rule bg-card p-5 sm:p-7">
           <h2 className="border-b border-rule pb-3 font-serif text-xl font-semibold text-ink">
-            Common Symptoms
+            Sensor Attribution (SHAP Drivers)
           </h2>
 
-          {symptoms.length > 0 ? (
-            <ul className="mt-4 list-disc space-y-2.5 pl-5 text-sm leading-relaxed text-ink-muted marker:text-accent sm:text-base">
-              {symptoms.map((symptom, index) => (
-                <li key={index}>
-                  {symptom}
-                </li>
-              ))}
-            </ul>
-          ) : (
-            <p className="mt-4 text-sm text-ink-faint">
-              No symptom information available.
-            </p>
-          )}
-        </article>
+          <ul className="mt-4 divide-y divide-rule rounded border border-rule bg-paper">
+            {shapDrivers.map((drv, index) => (
+              <li
+                key={index}
+                className="flex items-center justify-between gap-4 px-4 py-3 text-sm"
+              >
+                <span className="font-medium text-ink">{drv.feature}</span>
+                <span className="font-mono text-xs font-semibold text-ink-muted">
+                  {Number(drv.impact) >= 0 ? `+${drv.impact}` : drv.impact}
+                </span>
+              </li>
+            ))}
+          </ul>
+        </section>
+      )}
 
-        <article className="rounded-lg border border-rule bg-paper-alt/60 p-5 sm:p-7">
-          <h2 className="border-b border-rule pb-3 font-serif text-xl font-semibold text-ink">
-            Management Recommendations
-          </h2>
-
-          {recommendations.length > 0 ? (
-            <ul className="mt-4 list-disc space-y-2.5 pl-5 text-sm leading-relaxed text-ink marker:text-healthy sm:text-base">
-              {recommendations.map((item, index) => (
-                <li key={index}>
-                  {item}
-                </li>
-              ))}
-            </ul>
-          ) : (
-            <p className="mt-4 text-sm text-ink-muted">
-              Recommendations are not available yet.
-            </p>
-          )}
-        </article>
-      </section>
-
-      {/* Cause / condition */}
-      <section className="mt-6 rounded-lg border border-rule bg-card p-5 sm:p-7">
-        <h2 className="font-serif text-lg font-semibold text-ink">
-          Cause / Condition
-        </h2>
-
-        <p className="mt-2 text-sm leading-relaxed text-ink-muted sm:text-base">
-          {cause}
-        </p>
-      </section>
+      {/* Interactive truth table component (shown in demo mode or when sensor flags returned) */}
+      {(isDemo || logicFlags.length > 0) && (
+        <TruthTableCard
+          initialDiseaseDetected={status === 'Diseased'}
+          verificationStatus={verification}
+          flags={logicFlags}
+        />
+      )}
 
       {/* General verification information */}
       <section className="mt-6 rounded-lg border border-rule bg-card p-5 sm:p-7">
         <h2 className="font-serif text-lg font-semibold text-ink">
           Verification Information
         </h2>
-
-        <p className="mt-3 text-sm leading-relaxed text-ink-muted sm:text-base">
+        <p className="mt-3 text-sm leading-relaxed text-ink-muted">
           {verification}
         </p>
-
         <p className="mt-2 text-xs text-ink-faint">
-          Verification information is displayed only when
-          supplied by the backend. This section does not
-          independently confirm the diagnosis.
+          Verification information does not independently
+          confirm that the CNN diagnosis is correct.
         </p>
       </section>
 
-      {/* Markdown report */}
+      {/* Diagnosis, verification and image-rule report */}
       <MarkdownReport
-         markdown={markdownWithRules}
+        markdown={markdownWithRules}
         isDemo={isDemo}
       />
 
       {/* Navigation */}
       <div className="mt-10 flex flex-wrap items-center gap-3 border-t border-rule pt-8">
+
         <button
           type="button"
           onClick={() => setPage('detection')}
@@ -409,7 +602,9 @@ ${getImageRulesMarkdown(result, heatmap)}`
         >
           Back to Home
         </button>
+
       </div>
+
     </main>
   )
 }

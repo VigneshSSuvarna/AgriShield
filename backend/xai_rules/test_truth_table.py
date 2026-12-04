@@ -1,16 +1,23 @@
-"""Unit tests for truth_table.py. Run: python -m unittest -v"""
+"""Unit tests for truth_table.py. Run: python -m unittest -v or pytest"""
 
 import unittest
-from truth_table import evaluate_rules
+
+try:
+    from backend.xai_rules.truth_table import evaluate_rules, generate_truth_table
+except ModuleNotFoundError:
+    from truth_table import evaluate_rules, generate_truth_table
 
 
 class TestTruthTable(unittest.TestCase):
-
     def setUp(self):
         self.data = {
-            "N": 10, "P": 10, "K": 10,
-            "Soil_pH": 5.0, "Temp": 36,
-            "Humidity": 90, "Moisture": 10,
+            "N": 10,
+            "P": 10,
+            "K": 10,
+            "Soil_pH": 5.0,
+            "Temp": 36,
+            "Humidity": 90,
+            "Moisture": 10,
             "water_depletion": 0.80,
             "N_REQUIREMENT_CONFIRMED": True,
             "P_REQUIREMENT_CONFIRMED": True,
@@ -23,20 +30,25 @@ class TestTruthTable(unittest.TestCase):
             "REGISTERED_TREATMENT_AVAILABLE": True,
         }
         self.thresholds = {
-            "N_CRITICAL": 20, "P_CRITICAL": 20, "K_CRITICAL": 20,
-            "RAW_THRESHOLD": 0.50, "M_WATERLOGGING": 70,
-            "PH_MIN_CROP": 5.5, "PH_MAX_CROP": 7.0,
-            "T_MAX_CROP": 34, "M_STRESS_CROP": 20,
+            "N_CRITICAL": 20,
+            "P_CRITICAL": 20,
+            "K_CRITICAL": 20,
+            "RAW_THRESHOLD": 0.50,
+            "M_WATERLOGGING": 70,
+            "PH_MIN_CROP": 5.5,
+            "PH_MAX_CROP": 7.0,
+            "T_MAX_CROP": 34,
+            "M_STRESS_CROP": 20,
             "H_DISEASE_THRESHOLD": 80,
-            "T_MIN_PATHOGEN": 20, "T_MAX_PATHOGEN": 30,
+            "T_MIN_PATHOGEN": 20,
+            "T_MAX_PATHOGEN": 30,
         }
 
     def test_all_ten_rules_return_a_result(self):
         results = evaluate_rules(self.data, self.thresholds)
         self.assertEqual(len(results), 10)
         self.assertEqual(
-            [item["rule"] for item in results],
-            [f"R{i}" for i in range(1, 11)]
+            [item["rule"] for item in results], [f"R{i}" for i in range(1, 11)]
         )
 
     def test_rules_that_match_return_true(self):
@@ -83,6 +95,12 @@ class TestTruthTable(unittest.TestCase):
         results = evaluate_rules(data, self.thresholds)
         status = next(item["status"] for item in results if item["rule"] == "R10")
         self.assertEqual(status, "UNKNOWN")
+
+    def test_generate_truth_table_dimensions_and_active_state(self):
+        table = generate_truth_table(self.data, self.thresholds)
+        self.assertEqual(len(table), 512)
+        active_rows = [r for r in table if r["is_current_state"] is True]
+        self.assertEqual(len(active_rows), 1)
 
 
 if __name__ == "__main__":

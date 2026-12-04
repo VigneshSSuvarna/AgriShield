@@ -1,0 +1,148 @@
+{
+  "contract_version": "1.0.0",
+  "task": "crop_recommendation",
+  "target": "crop label",
+  "source": "Kaggle crop recommendation",
+  "dataset": {
+    "path": "data/processed/processed_crop_pest.csv",
+    "sha256": "0f8e060038f465a12936b95403d325603580cadc2129748bf40c1c0e02053f78",
+    "task_rows": 2200
+  },
+  "feature_order": [
+    "nitrogen_mgkg",
+    "phosphorus_mgkg",
+    "potassium_mgkg",
+    "temperature_c",
+    "humidity_pct",
+    "ph",
+    "rainfall_mm"
+  ],
+  "class_mapping": {
+    "0": "apple",
+    "1": "banana",
+    "2": "blackgram",
+    "3": "chickpea",
+    "4": "coconut",
+    "5": "coffee",
+    "6": "cotton",
+    "7": "grapes",
+    "8": "jute",
+    "9": "kidneybeans",
+    "10": "lentil",
+    "11": "maize",
+    "12": "mango",
+    "13": "mothbeans",
+    "14": "mungbean",
+    "15": "muskmelon",
+    "16": "orange",
+    "17": "papaya",
+    "18": "pigeonpeas",
+    "19": "pomegranate",
+    "20": "rice",
+    "21": "watermelon"
+  },
+  "preprocessing": {
+    "imputer": "SimpleImputer(strategy='median')",
+    "scaler": "StandardScaler",
+    "smote": {
+      "random_state": 42,
+      "k_neighbors": 5,
+      "applied_to": "training data only"
+    }
+  },
+  "training": {
+    "random_state": 42,
+    "test_size": 0.2,
+    "cross_validation_folds": 3,
+    "optimization_metric": "f1_macro",
+    "train_rows_before_smote": 1760,
+    "train_rows_after_smote": 1760,
+    "feature_statistics": {
+      "nitrogen_mgkg": {
+        "minimum": 0.0,
+        "maximum": 140.0,
+        "percentile_01": 0.0,
+        "percentile_99": 127.23000000000025,
+        "median": 37.0,
+        "mean": 50.54772727272727,
+        "standard_deviation": 36.85234659258709
+      },
+      "phosphorus_mgkg": {
+        "minimum": 5.0,
+        "maximum": 145.0,
+        "percentile_01": 6.0,
+        "percentile_99": 143.0,
+        "median": 51.0,
+        "mean": 53.339772727272724,
+        "standard_deviation": 32.938258494881296
+      },
+      "potassium_mgkg": {
+        "minimum": 5.0,
+        "maximum": 205.0,
+        "percentile_01": 7.59,
+        "percentile_99": 204.0,
+        "median": 32.0,
+        "mean": 48.143181818181816,
+        "standard_deviation": 50.694393619230596
+      },
+      "temperature_c": {
+        "minimum": 8.825674745,
+        "maximum": 43.67549305,
+        "percentile_01": 11.8153675264,
+        "percentile_99": 41.25078163580001,
+        "median": 25.51865526,
+        "mean": 25.60940919824773,
+        "standard_deviation": 5.078927636586771
+      },
+      "humidity_pct": {
+        "minimum": 14.25803981,
+        "maximum": 99.98187601,
+        "percentile_01": 15.221614533399999,
+        "percentile_99": 96.94874734630001,
+        "median": 80.54232197,
+        "mean": 71.41676188401705,
+        "standard_deviation": 22.274497431234785
+      },
+      "ph": {
+        "minimum": 3.504752314,
+        "maximum": 9.93509073,
+        "percentile_01": 4.58875530303,
+        "percentile_99": 8.7588519952,
+        "median": 6.431477621500001,
+        "mean": 6.4738302374596595,
+        "standard_deviation": 0.7830678745149084
+      },
+      "rainfall_mm": {
+        "minimum": 20.21126747,
+        "maximum": 298.5601175,
+        "percentile_01": 21.877391277,
+        "percentile_99": 270.25050332200016,
+        "median": 94.77256285,
+        "mean": 103.45158989587499,
+        "standard_deviation": 54.976989695908955
+      }
+    }
+  },
+  "runtime_versions": {
+    "python": "3.14.2",
+    "packages": {
+      "numpy": "2.5.4",
+      "pandas": "3.1.1",
+      "scikit-learn": "1.9.1",
+      "imbalanced-learn": "0.14.2",
+      "joblib": "1.6.0",
+      "xgboost": "3.4.1",
+      "lightgbm": "4.7.0",
+      "optuna": "5.1.0"
+    }
+  },
+  "artifacts": {
+    "ensemble_model.joblib": "a80ca5816f136e6c91681d2d429f9fe595a4cd179e1d311e3451dccdebf6a908",
+    "scaler.joblib": "132658ca348f8e7667ac0987e7353f4c2857f143c21f71f014eef39d8a4f3f89",
+    "best_parameters.json": "9d343a366a5b47d31d75cd716d6b75c46b7dc35649d51c6510041e24c0d35bc8",
+    "evaluation_report.json": "ec96a3e19b56b5cd90f232a07ed72c696d55f4bbcb6a64cce3fa517d710e563b",
+    "lightgbm_optuna_trials.csv": "e5a09b162d33f5dc42987ce227bdd4cd0f4039cb992eb65ee903e57c1e7591a1",
+    "random_forest_optuna_trials.csv": "8c9ff1784947ca005c1575d89d20f83eb5cb770b869d542b4df4d8bd35ab3571",
+    "xgboost_optuna_trials.csv": "89e8fa0376235f4c861512f773015a265cb75f597066f685ea4137b2d1c30ff0"
+  }
+}

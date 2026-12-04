@@ -1,19 +1,113 @@
 
 import axios from 'axios'
 
-const API_BASE_URL = (
-  import.meta.env.VITE_API_URL || 'http://localhost:8000'
-).replace(/\/+$/, '')
+// Backend configuration
+const rawBaseUrl =
+  import.meta.env.VITE_API_URL ||
+  import.meta.env.VITE_API_BASE_URL ||
+  'http://localhost:8000'
 
+export const API_BASE_URL = String(rawBaseUrl)
+  .trim()
+  .replace(/\/+$/, '')
+
+const REQUEST_TIMEOUT_MS = 30000
+const HEALTH_TIMEOUT_MS = 10000
 const MAX_IMAGE_SIZE = 10 * 1024 * 1024
 const ALLOWED_TYPES = ['image/jpeg', 'image/png']
 
-// Support direct CNN and nested XAI prediction responses.
+// Normalize endpoint paths
+function normalizePath(path, fallback) {
+  const candidate = String(path || fallback || '').trim()
+
+  if (!candidate) return fallback
+
+  if (/^https?:\/\//i.test(candidate)) {
+    return candidate
+  }
+
+  return candidate.startsWith('/')
+    ? candidate
+    : `/${candidate}`
+}
+
+function resolveUrl(pathOrUrl) {
+  if (/^https?:\/\//i.test(pathOrUrl)) {
+    return pathOrUrl
+  }
+
+  return `${API_BASE_URL}${pathOrUrl}`
+}
+
+// Format API errors while preserving original causes
+function formatApiError(error, defaultMessage) {
+  if (
+    axios.isCancel(error) ||
+    error?.code === 'ERR_CANCELED' ||
+    error?.name === 'CanceledError' ||
+    error?.name === 'AbortError'
+  ) {
+    const cancelError = new Error(
+      'Detection cancelled.',
+      { cause: error }
+    )
+
+    cancelError.isCanceled = true
+    return cancelError
+  }
+
+  if (error?.response) {
+    const status = error.response.status
+    const detail = error.response.data?.detail
+
+    if (typeof detail === 'string' && detail.trim()) {
+      return new Error(detail, { cause: error })
+    }
+
+    if (status === 413) {
+      return new Error(
+        'Image size must be less than 10 MB.',
+        { cause: error }
+      )
+    }
+
+    if (status === 415) {
+      return new Error(
+        'Please select a JPG or PNG image.',
+        { cause: error }
+      )
+    }
+
+    if (status >= 500) {
+      return new Error(
+        'The prediction server encountered an error. Please try again.',
+        { cause: error }
+      )
+    }
+
+    return new Error(defaultMessage, { cause: error })
+  }
+
+  if (error?.code === 'ECONNABORTED') {
+    return new Error(
+      'Prediction timed out after 30 seconds. Please try again.',
+      { cause: error }
+    )
+  }
+
+  return new Error(
+    'Unable to connect to the prediction server.',
+    { cause: error }
+  )
+}
+
+// Normalize CNN prediction data for the Results page
 export function normalizePredictionResponse(data) {
   if (!data || typeof data !== 'object' || Array.isArray(data)) {
     throw new Error('The server returned an invalid diagnosis.')
   }
 
+  // Support both direct CNN and nested XAI responses
   const imageAnalysis = data.image_analysis
 
   const result =
@@ -24,7 +118,7 @@ export function normalizePredictionResponse(data) {
       : data
 
   const prediction = result.prediction
-  const confidence = Number(result.confidence)
+  const rawConfidence = Number(result.confidence)
 
   if (
     typeof prediction !== 'string' ||
@@ -32,16 +126,22 @@ export function normalizePredictionResponse(data) {
     result.confidence === null ||
     result.confidence === undefined ||
     result.confidence === '' ||
-    !Number.isFinite(confidence) ||
-    confidence < 0 ||
-    confidence > 100
+    !Number.isFinite(rawConfidence) ||
+    rawConfidence < 0 ||
+    rawConfidence > 100
   ) {
     throw new Error(
       'The server returned an incomplete or invalid prediction.'
     )
   }
 
-  // The CNN returns confidence as a percentage from 0 to 100.
+  // Current image API returns 0–1.
+  // Also accept percentage-style values above 1.
+  const confidence =
+    rawConfidence <= 1
+      ? rawConfidence * 100
+      : rawConfidence
+
   return {
     ...result,
     prediction: prediction.trim(),
@@ -49,7 +149,37 @@ export function normalizePredictionResponse(data) {
   }
 }
 
-export async function predictLeafDisease(imageFile) {
+// Check backend health and model availability
+export async function checkBackendHealth(signal) {
+  try {
+    const response = await axios.get(
+      `${API_BASE_URL}/health`,
+      {
+        timeout: HEALTH_TIMEOUT_MS,
+        signal,
+      }
+    )
+
+    return {
+      reachable: true,
+      ...response.data,
+    }
+  } catch {
+    return {
+      reachable: false,
+      model_loaded: false,
+      scaler_loaded: false,
+      shap_loaded: false,
+      image_model_loaded: false,
+    }
+  }
+}
+
+// Send leaf photograph to the CNN backend
+export async function predictLeafDisease(
+  imageFile,
+  { signal } = {}
+) {
   if (!imageFile) {
     throw new Error('Please select a leaf photograph.')
   }
@@ -66,53 +196,59 @@ export async function predictLeafDisease(imageFile) {
     throw new Error('The image must be smaller than 10 MB.')
   }
 
-  const endpoint = import.meta.env.VITE_PREDICT_ENDPOINT
+  // Use teammate's working image endpoint by default
+  const endpoint = normalizePath(
+    import.meta.env.VITE_PREDICT_ENDPOINT,
+    '/diagnose-image'
+  )
 
-  if (!endpoint || !endpoint.startsWith('/')) {
-    throw new Error(
-      'The image prediction API is not configured yet.'
-    )
-  }
+  const url = resolveUrl(endpoint)
 
   const formData = new FormData()
   formData.append('file', imageFile)
 
   let response
 
-  // Only the network request belongs inside this try/catch.
   try {
     response = await axios.post(
-      `${API_BASE_URL}${endpoint}`,
+      url,
       formData,
       {
-        timeout: 60000,
+        timeout: REQUEST_TIMEOUT_MS,
+        signal,
       }
     )
   } catch (error) {
-    if (error.response) {
-      const detail = error.response.data?.detail
-
-      throw new Error(
-        typeof detail === 'string'
-          ? detail
-          : `Prediction request failed (${error.response.status}).`,
-        { cause: error }
-      )
-    }
-
-    if (error.code === 'ECONNABORTED') {
-      throw new Error(
-        'Image analysis timed out. Please try again.',
-        { cause: error }
-      )
-    }
-
-    throw new Error(
-      'Cannot connect to the AI prediction server. Please try again.',
-      { cause: error }
+    throw formatApiError(
+      error,
+      'The backend could not process this image.'
     )
   }
 
-  // Validation errors now remain validation errors.
+  // Keep response validation outside the network catch
   return normalizePredictionResponse(response.data)
+}
+
+// Preserve teammate's optional sensor-analysis API
+export async function predictSensorDiagnosis(
+  sensorPayload,
+  { signal } = {}
+) {
+  try {
+    const response = await axios.post(
+      `${API_BASE_URL}/diagnose`,
+      sensorPayload,
+      {
+        timeout: REQUEST_TIMEOUT_MS,
+        signal,
+      }
+    )
+
+    return response.data
+  } catch (error) {
+    throw formatApiError(
+      error,
+      'The backend could not evaluate the sensor readings.'
+    )
+  }
 }

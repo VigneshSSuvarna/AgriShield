@@ -1,2 +1,148 @@
 # AgriShield
-The Crop Disease Detection Web Application is an AI-powered platform that identifies common crop diseases from leaf images. Users can upload a leaf photo, and the system predicts whether it is healthy or diseased, displaying the disease name, confidence level, common symptoms, and basic recommendations.
+
+AgriShield is a crop leaf disease detection and agronomic decision-support web application built with **React 19 + Vite + Tailwind CSS v3** on the frontend and **FastAPI** on the backend.
+
+It identifies crop leaf conditions from a photograph across **3 crops (Tomato, Potato, Corn)** and **9 classes**, and optionally combines image diagnosis with field sensor readings, explainable agronomic rules (`R1`–`R10`), SHAP feature attribution, and structured Markdown reports.
+
+---
+
+## Supported Crops & Classes
+
+Defined in `models/class_names.json`:
+
+| Crop | Classes |
+| --- | --- |
+| **Corn (Maize)** | `Corn_(maize)___Common_rust_`, `Corn_(maize)___Northern_Leaf_Blight`, `Corn_(maize)___healthy` |
+| **Potato** | `Potato___Early_blight`, `Potato___Late_blight`, `Potato___healthy` |
+| **Tomato** | `Tomato___Early_blight`, `Tomato___Late_blight`, `Tomato___healthy` |
+
+---
+
+## How It Works
+
+### 1. Leaf Image Detection (`POST /diagnose-image`)
+- **Frontend (`frontend/src/pages/Detection.jsx`, `frontend/src/services/api.js`):**
+  - Supports **Take a Photo** (`capture="environment"`) and **Upload Image**.
+  - Validates **JPG/PNG** files up to **10 MB** client-side, displays an image preview, and sends the file via `multipart/form-data` with a 30-second timeout and `AbortController` cancellation.
+  - Checks `GET /health` on startup to verify backend reachability and whether the image model is loaded.
+- **Backend (`backend/main.py`):**
+  - Loads `models/best_agri_finetuned.keras` (fine-tuned MobileNetV2) and `models/class_names.json` once at startup using Keras 3 (`KERAS_BACKEND=torch`).
+  - Decodes and verifies the uploaded image with Pillow (rejects empty, corrupted, non-JPG/PNG, or >10 MB uploads with `400`/`415`/`413`).
+  - Preprocesses identically to training: RGB conversion, bilinear resize to `224x224`, and scaling `[0, 255]` to `[-1, 1]`.
+  - Returns `{ prediction, confidence, probabilities, is_low_confidence, model_version, message }`.
+  - If top confidence is below `IMAGE_CONFIDENCE_THRESHOLD` (default `0.60`), `is_low_confidence` is set to `true` and the UI prompts the user to retake a clearer photo instead of presenting an uncertain diagnosis.
+
+### 2. Optional Field Sensor & XAI Pipeline (`POST /diagnose`)
+- Users can expand **"Add field sensor readings"** on the detection screen to supply `N`, `P`, `K`, `Soil_pH`, `Temp`, `Humidity`, `Moisture`, and `Rainfall` (validated against `backend/schemas.py`).
+- When a trained sensor model (`backend/models/sensor_model.joblib`) is present:
+  - `backend/ml_engine/predict.py` runs inference using `DEFAULT_FEATURE_ORDER` (`N, P, K, Soil_pH, Temp, Humidity, Moisture, Rainfall`) and optional `sensor_scaler.joblib`.
+  - `backend/xai_rules/truth_table.py` evaluates agronomic rules `R1`–`R10` (`TRUE` / `FALSE` / `UNKNOWN`).
+  - `backend/shap_explainer.py` computes top SHAP feature drivers (if `shap` is installed and explainer succeeds; otherwise `shap_available: false` and `shap_drivers: []`).
+  - `backend/llm_formatter/llm_client.py` formats a Markdown diagnosis report using an OpenAI-compatible LLM (`LLM_API_KEY`) or falls back deterministically to `assemble_markdown_report`.
+- If `sensor_model.joblib` is not present, `/diagnose` returns HTTP `503` (`"Model not loaded"`), while image-only detection continues to work normally.
+
+### 3. Results & Disease Library
+- **Results (`frontend/src/pages/Results.jsx`):** Displays the uploaded leaf photo, health status (`Healthy` / `Diseased` / `Uncertain`), confidence gauge, top-3 class probabilities, symptoms, management recommendations, cause, and (when sensor data is returned) SHAP drivers, the interactive Truth Table Matrix Viewer, and the Markdown Metric Report Card. A separate **"View Sample Diagnosis Report"** mode is available for demonstration without calling the AI model.
+- **Disease Library (`frontend/src/pages/DiseaseInfo.jsx`, `frontend/src/data/diseases.js`):** Searchable, crop-filterable field guide for all 9 supported classes.
+
+---
+
+## Project Structure
+
+```text
+AgriShield/
+├── backend/
+│   ├── main.py                     # FastAPI app, /health, /diagnose-image, /diagnose
+│   ├── schemas.py                  # Pydantic request/response schemas
+│   ├── shap_explainer.py           # SHAP feature attribution helper
+│   ├── llm_formatter/              # LLM + deterministic Markdown report formatter
+│   ├── ml_engine/                  # Training, evaluation, and sensor prediction scripts
+│   ├── xai_rules/                  # R1-R10 agronomic truth-table rules & tests
+│   └── tests/                      # API unit/integration tests
+├── data/
+│   └── processed/                  # Split metadata and processed crop/pest CSV
+├── frontend/
+│   ├── src/
+│   │   ├── App.jsx                 # Page state, health check, detection orchestration
+│   │   ├── services/api.js         # Axios client for /health, /diagnose-image, /diagnose
+│   │   ├── components/             # Navbar, MarkdownReport, TruthTableCard, BotanicalIcons
+│   │   ├── pages/                  # Home, Detection, Results, DiseaseInfo
+│   │   └── data/diseases.js        # Disease descriptions, symptoms, management
+│   └── .env.example                # VITE_API_URL template
+└── models/
+    ├── best_agri_finetuned.keras   # Trained MobileNetV2 leaf-disease classifier
+    └── class_names.json            # Ordered 9 class labels
+```
+
+---
+
+## Setup & Running Locally
+
+### Prerequisites
+- **Python 3.10+** (tested on Python 3.13 with `keras`, `torch`, `h5py`, `pillow`, `fastapi`, `uvicorn`, `joblib`, `numpy`, `scikit-learn`)
+- **Node.js 18+** and `npm`
+
+### 1. Backend
+From the repository root (`AgriShield/`):
+
+```bash
+pip install -r backend/requirements.txt
+pip install keras h5py torch pillow joblib numpy scikit-learn
+```
+
+Optional environment configuration (`backend/.env`, see `backend/.env.example`):
+- `LLM_API_KEY` — API key for Groq or OpenRouter (optional; falls back to deterministic Markdown if unset)
+- `IMAGE_CONFIDENCE_THRESHOLD` — confidence threshold for `is_low_confidence` (default `0.60`)
+- `SENSOR_MODEL_PATH` / `SENSOR_SCALER_PATH` — paths to optional sensor `.joblib` artifacts
+
+Start the API server:
+
+```bash
+uvicorn backend.main:app --reload --host 127.0.0.1 --port 8000
+```
+
+### 2. Frontend
+From `frontend/`:
+
+```bash
+cd frontend
+npm install
+cp .env.example .env   # sets VITE_API_URL=http://localhost:8000
+npm run dev
+```
+
+Open `http://localhost:5173` in your browser.
+
+---
+
+## API Endpoints
+
+| Method | Path | Description |
+| --- | --- | --- |
+| `GET` | `/health` | Returns `{ status, model_loaded, scaler_loaded, shap_loaded, image_model_loaded }` |
+| `POST` | `/diagnose-image` | `multipart/form-data` (`file` field, JPG/PNG, max 10 MB) -> leaf disease prediction & probabilities |
+| `POST` | `/diagnose` | JSON sensor payload -> sensor prediction, R1–R10 truth-table flags, SHAP drivers, Markdown report (returns `503` if `sensor_model.joblib` is not loaded) |
+
+---
+
+## Verification & Tests
+
+Run backend tests from the repository root:
+
+```bash
+python -m pytest backend
+```
+
+Build and lint the frontend:
+
+```bash
+cd frontend
+npm run build
+npm run lint
+```
+
+---
+
+## Known Limitations
+- **Closed-set image classifier:** `best_agri_finetuned.keras` is trained on 9 leaf classes (`Tomato`, `Potato`, `Corn`) without a dedicated "non-leaf" or "blurry" rejection class, so out-of-distribution or heavily blurred photos may still receive a high-confidence prediction.
+- **Optional sensor model:** `backend/models/sensor_model.joblib` and `backend/models/sensor_scaler.joblib` are not bundled in the repository; `/diagnose` returns `503 Model not loaded` until trained sensor artifacts are provided.

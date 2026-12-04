@@ -1,60 +1,45 @@
-
-import json
+from typing import Any, Dict, List, Optional, Tuple
 import numpy as np
-import tensorflow as tf
-
-# Model settings
-MODEL_PATH = "models/best_agri_finetuned.keras"
-CLASS_PATH = "models/class_names.json"
-IMAGE_SIZE = (224, 224)
-
-# Load trained model
-model = tf.keras.models.load_model(MODEL_PATH)
-
-# Load class names
-with open(CLASS_PATH, "r") as file:
-    class_names = json.load(file)
 
 
-def predict_disease(image_path):
-    # Read image
-    image = tf.keras.utils.load_img(
-        image_path,
-        target_size=IMAGE_SIZE
-    )
+def predict_sensor_diagnosis(
+    payload: Any,
+    model: Any,
+    scaler: Any,
+    feature_order: List[str],
+    class_names: Optional[List[str]] = None,
+) -> Tuple[str, Dict[str, float]]:
+    """Order sensor features by feature_order, scale, and return (prediction, probabilities)."""
+    row = [float(getattr(payload, feat)) for feat in feature_order]
+    X = np.array([row], dtype=float)
 
-    # Convert image into array
-    image_array = tf.keras.utils.img_to_array(image)
+    if scaler is not None:
+        try:
+            X = scaler.transform(X)
+        except Exception:
+            pass
 
-    # Add batch dimension
-    image_array = np.expand_dims(image_array, axis=0)
+    if hasattr(model, "predict_proba"):
+        try:
+            proba_out = model.predict_proba(X)
+            raw_probs = np.asarray(proba_out[0], dtype=float).ravel()
+            if raw_probs.size > 0 and np.all(np.isfinite(raw_probs)):
+                if class_names and len(class_names) == len(raw_probs):
+                    labels = [str(c) for c in class_names]
+                elif hasattr(model, "classes_") and not isinstance(model.classes_, type(model)) and len(model.classes_) == len(raw_probs):
+                    labels = [str(c) for c in model.classes_]
+                else:
+                    labels = [f"Class_{i}" for i in range(len(raw_probs))]
 
-    # Apply MobileNetV2 preprocessing
-    image_array = tf.keras.applications.mobilenet_v2.preprocess_input(
-        image_array
-    )
+                probabilities = {
+                    label: round(float(prob), 4) for label, prob in zip(labels, raw_probs)
+                }
+                best_idx = int(np.argmax(raw_probs))
+                return labels[best_idx], probabilities
+        except (TypeError, ValueError, IndexError):
+            pass
 
-    # Predict
-    predictions = model.predict(image_array, verbose=0)
-
-    # Get predicted class
-    predicted_index = np.argmax(predictions[0])
-    confidence = float(predictions[0][predicted_index]) * 100
-
-    predicted_class = class_names[predicted_index]
-
-    return {
-        "prediction": predicted_class,
-        "confidence": round(confidence, 2)
-    }
-
-
-if __name__ == "__main__":
-    image_path = input("Enter leaf image path: ")
-
-    result = predict_disease(image_path)
-
-    print("\nAGRISHIELD PREDICTION")
-    print("--------------------")
-    print("Disease:", result["prediction"])
-    print("Confidence:", str(result["confidence"]) + "%")
+    raw_pred = model.predict(X)
+    pred_item = raw_pred[0] if hasattr(raw_pred, "__getitem__") and len(raw_pred) > 0 else raw_pred
+    pred_label = str(pred_item)
+    return pred_label, {pred_label: 1.0}

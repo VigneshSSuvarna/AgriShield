@@ -3,7 +3,7 @@ import logging
 import os
 import time
 from pathlib import Path
-from typing import Any, Dict, Tuple
+from typing import Any, Dict, Optional, Tuple
 
 from dotenv import load_dotenv
 from openai import APIConnectionError, APIError, APITimeoutError, OpenAI, RateLimitError
@@ -30,17 +30,21 @@ logger = logging.getLogger(__name__)
 BACKEND_DIR = Path(__file__).resolve().parent.parent
 load_dotenv(BACKEND_DIR / ".env", override=True)
 
-_CLIENT: OpenAI | None = None
+_CLIENT: Optional[OpenAI] = None
 
 
 def _resolve_provider_config() -> Tuple[str, str, str]:
     """Resolves API key, base URL, and model for Groq or OpenRouter."""
-    api_key = (os.getenv("LLM_API_KEY") or os.getenv("OPENROUTER_API_KEY") or "").strip()
+    api_key = (
+        os.getenv("LLM_API_KEY") or os.getenv("OPENROUTER_API_KEY") or ""
+    ).strip()
     if not api_key:
         raise ValueError("Missing LLM_API_KEY or OPENROUTER_API_KEY in backend/.env")
 
     if api_key.startswith("gsk_"):
-        base_url = (os.getenv("LLM_BASE_URL") or "https://api.groq.com/openai/v1").strip()
+        base_url = (
+            os.getenv("LLM_BASE_URL") or "https://api.groq.com/openai/v1"
+        ).strip()
         model = (os.getenv("LLM_MODEL") or "llama-3.1-8b-instant").strip()
     else:
         base_url = (
@@ -48,7 +52,9 @@ def _resolve_provider_config() -> Tuple[str, str, str]:
             or os.getenv("OPENROUTER_BASE_URL")
             or "https://openrouter.ai/api/v1"
         ).strip()
-        configured_model = (os.getenv("LLM_MODEL") or os.getenv("OPENROUTER_MODEL") or "").strip()
+        configured_model = (
+            os.getenv("LLM_MODEL") or os.getenv("OPENROUTER_MODEL") or ""
+        ).strip()
         model = "openrouter/free" if configured_model in ("", "auto") else configured_model
 
     return api_key, base_url, model
@@ -79,7 +85,9 @@ def _fallback_shap_bullets(contract_data: Dict[str, Any]) -> str:
     for item in contract_data.get("shap_drivers", []):
         feat = item.get("feature", "Sensor")
         impact = float(item.get("impact", 0.0))
-        direction = "positive protective driver" if impact >= 0 else "negative risk contributor"
+        direction = (
+            "positive protective driver" if impact >= 0 else "negative risk contributor"
+        )
         lines.append(f"- **{feat} ({impact:+.2f}):** Primary {direction} for crop status.")
     return "\n".join(lines) or "- **Sensors (0.00):** No dominant risk drivers reported."
 
@@ -98,14 +106,26 @@ def format_diagnosis_markdown(contract_data: Dict[str, Any]) -> Tuple[str, float
             temperature=0.0,
             max_tokens=110,
         )
-        raw_bullets = (response.choices[0].message.content or "").strip()
+        choices = getattr(response, "choices", None) or []
+        first_choice = choices[0] if choices else None
+        message = getattr(first_choice, "message", None) if first_choice else None
+        raw_bullets = (getattr(message, "content", None) or "").strip()
         if not raw_bullets:
             raise ValueError("Empty LLM response")
         source_tag = model
-    except (APITimeoutError, RateLimitError, APIConnectionError, APIError, ValueError, Exception) as e:
+    except (
+        APITimeoutError,
+        RateLimitError,
+        APIConnectionError,
+        APIError,
+        ValueError,
+        Exception,
+    ) as e:
         raw_bullets = _fallback_shap_bullets(contract_data)
         source_tag = f"deterministic-fallback ({type(e).__name__})"
-        logger.warning("LLM formatting failed (%s); using deterministic fallback.", type(e).__name__)
+        logger.warning(
+            "LLM formatting failed (%s); using deterministic fallback.", type(e).__name__
+        )
 
     full_markdown = assemble_markdown_report(contract_data, raw_bullets)
     latency = time.perf_counter() - start_time

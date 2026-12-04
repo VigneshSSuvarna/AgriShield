@@ -1,11 +1,14 @@
-
-import { useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import Navbar from './components/Navbar'
 import Home from './pages/Home'
 import Detection from './pages/Detection'
 import Results from './pages/Results'
 import DiseaseInfo from './pages/DiseaseInfo'
-import { predictLeafDisease } from './services/api'
+import {
+  checkBackendHealth,
+  predictLeafDisease,
+  predictSensorDiagnosis,
+} from './services/api'
 
 function App() {
   const [page, setPage] = useState('home')
@@ -14,13 +17,44 @@ function App() {
   const [demoMode, setDemoMode] = useState(true)
   const [isLoading, setIsLoading] = useState(false)
   const [error, setError] = useState('')
+  const [backendHealth, setBackendHealth] = useState({
+    checked: false,
+    reachable: false,
+    model_loaded: false,
+    scaler_loaded: false,
+    shap_loaded: false,
+    image_model_loaded: false,
+  })
+  const abortControllerRef = useRef(null)
 
-  // True only when an image API endpoint is configured
+  useEffect(() => {
+    const controller = new AbortController()
+
+    checkBackendHealth(controller.signal).then((status) => {
+      if (!controller.signal.aborted) {
+        setBackendHealth({
+          checked: true,
+          ...status,
+        })
+      }
+    })
+
+    return () => {
+      controller.abort()
+    }
+  }, [])
+
   const backendReady = Boolean(
-    import.meta.env.VITE_PREDICT_ENDPOINT
+    backendHealth.reachable && backendHealth.image_model_loaded
   )
 
   function navigateTo(newPage) {
+    if (abortControllerRef.current) {
+      abortControllerRef.current.abort()
+      abortControllerRef.current = null
+    }
+    setIsLoading(false)
+
     if (newPage !== 'results') {
       setSelectedImage(null)
       setPrediction(null)
@@ -31,40 +65,85 @@ function App() {
     window.scrollTo(0, 0)
   }
 
+  function handleCancelDetection() {
+    if (abortControllerRef.current) {
+      abortControllerRef.current.abort()
+      abortControllerRef.current = null
+    }
+    setIsLoading(false)
+    setError('Detection cancelled.')
+  }
+
   // Request a real prediction from the backend
-  async function handleDetection(image) {
+  async function handleDetection(image, sensorPayload = null) {
     if (!image || isLoading) return
+
+    const controller = new AbortController()
+    abortControllerRef.current = controller
 
     setError('')
     setIsLoading(true)
 
     try {
-      const result = await predictLeafDisease(image)
+      const imageResult = await predictLeafDisease(image, {
+        signal: controller.signal,
+      })
 
       if (
-        !result ||
-        typeof result.prediction !== 'string' ||
-        !result.prediction.trim() ||
-        result.confidence == null ||
-        !Number.isFinite(Number(result.confidence))
+        !imageResult ||
+        typeof imageResult.prediction !== 'string' ||
+        !imageResult.prediction.trim() ||
+        imageResult.confidence == null ||
+        !Number.isFinite(Number(imageResult.confidence))
       ) {
         throw new Error(
           'The backend returned an incomplete prediction.'
         )
       }
 
+      let combinedResult = { ...imageResult }
+
+      if (sensorPayload) {
+        try {
+          const sensorResult = await predictSensorDiagnosis(sensorPayload, {
+            signal: controller.signal,
+          })
+          combinedResult = {
+            ...combinedResult,
+            sensor_prediction: sensorResult.prediction,
+            sensor_probabilities: sensorResult.probabilities,
+            truth_table_flags: sensorResult.truth_table_flags,
+            shap_drivers: sensorResult.shap_drivers,
+            shap_available: sensorResult.shap_available,
+            markdown_metrics: sensorResult.markdown_metrics,
+          }
+        } catch (sensorErr) {
+          if (sensorErr?.isCanceled) {
+            throw sensorErr
+          }
+          combinedResult = {
+            ...combinedResult,
+            sensor_error:
+              sensorErr.message || 'Sensor analysis unavailable.',
+          }
+        }
+      }
+
       setSelectedImage(image)
-      setPrediction(result)
+      setPrediction(combinedResult)
       setDemoMode(false)
       setPage('results')
       window.scrollTo(0, 0)
-
     } catch (err) {
-      setError(
-        err.message || 'Unable to analyze the image.'
-      )
-
+      if (err?.isCanceled) {
+        setError('Detection cancelled.')
+      } else {
+        setError(err.message || 'Unable to analyze the image.')
+      }
     } finally {
+      if (abortControllerRef.current === controller) {
+        abortControllerRef.current = null
+      }
       setIsLoading(false)
     }
   }
@@ -98,10 +177,12 @@ function App() {
         {page === 'detection' && (
           <Detection
             onDetect={handleDetection}
+            onCancel={handleCancelDetection}
             onPreviewDemo={handleDemo}
             isLoading={isLoading}
             error={error}
             backendReady={backendReady}
+            backendHealth={backendHealth}
           />
         )}
 
