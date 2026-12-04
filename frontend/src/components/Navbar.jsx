@@ -4,6 +4,7 @@ function Navbar({ page, setPage }) {
   const links = [
     { id: 'home', label: 'Home' },
     { id: 'detection', label: 'Detect Disease' },
+    { id: 'history', label: 'History' },
     { id: 'diseases', label: 'Disease Library' },
   ]
 
