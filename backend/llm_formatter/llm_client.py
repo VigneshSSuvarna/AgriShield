@@ -79,17 +79,37 @@ def get_llm_client() -> OpenAI:
     return _CLIENT
 
 
-def _fallback_shap_bullets(contract_data: Dict[str, Any]) -> str:
-    """Deterministic fallback if external LLM API times out, rate-limits, or has no key."""
+def _fallback_shap_bullets(
+    contract_data: Dict[str, Any]
+) -> str:
+    """Generate deterministic SHAP explanations."""
+
     lines = []
+
+    prediction = contract_data.get(
+        "prediction", "Unknown"
+    )
+
     for item in contract_data.get("shap_drivers", []):
+
         feat = item.get("feature", "Sensor")
         impact = float(item.get("impact", 0.0))
-        direction = (
-            "positive protective driver" if impact >= 0 else "negative risk contributor"
+
+        if impact > 0:
+            direction = "Increases the model score"
+        elif impact < 0:
+            direction = "Decreases the model score"
+        else:
+            direction = "Does not change the model score"
+
+        lines.append(
+            f"- **{feat} ({impact:+.2f}):** "
+            f"{direction} for {prediction}."
         )
-        lines.append(f"- **{feat} ({impact:+.2f}):** Primary {direction} for crop status.")
-    return "\n".join(lines) or "- **Sensors (0.00):** No dominant risk drivers reported."
+
+    return "\n".join(lines) or (
+        "- No SHAP contributions available."
+    )
 
 
 def format_diagnosis_markdown(contract_data: Dict[str, Any]) -> Tuple[str, float]:

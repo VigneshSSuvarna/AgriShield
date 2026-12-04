@@ -1,4 +1,4 @@
-from typing import Dict, List, Optional
+from typing import Any, Dict, List, Optional
 from pydantic import BaseModel, Field
 
 
@@ -30,11 +30,18 @@ class SensorInput(BaseModel):
 
 DiagnoseRequest = SensorInput
 
+class CounterfactualRemediation(BaseModel):
+    required_changes: int = 0
+    unmet_conditions: List[Dict[str, Any]] = Field(default_factory=list)
+    unknown_conditions: List[Dict[str, Any]] = Field(default_factory=list)
+    suggestions: List[str] = Field(default_factory=list)
+
 
 class TruthTableFlag(BaseModel):
     rule: str
     status: str
     message: Optional[str] = None
+    remediation: Optional[CounterfactualRemediation] = None
 
 
 class ShapDriver(BaseModel):
