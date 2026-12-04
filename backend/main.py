@@ -162,6 +162,20 @@ def _preprocess_leaf_image(raw_bytes: bytes) -> np.ndarray:
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
+    app.state.shap_explainer = None
+    app.state.prediction_type = "diagnosis"
+
+    try:
+        init_db()
+        app.state.db_ready = True
+    except Exception as exc:
+        app.state.db_ready = False
+        logger.warning(
+            "Database initialization skipped (%s: %s).",
+            type(exc).__name__,
+            exc,
+        )
+
     model_path = Path(
         os.getenv(
             "SENSOR_MODEL_PATH",
@@ -223,12 +237,17 @@ async def lifespan(app: FastAPI):
         app.state.scaler = None
         app.state.shap_explainer = None
 
-
-
-    is_crop_model = model_path.resolve() == (
-        REPO_ROOT / "models" / "ensemble" / "crop_recommendation"
-        / "ensemble_model.joblib"
-    ).resolve()
+    is_crop_model = (
+        app.state.model is not None
+        and model_path.resolve()
+        == (
+            REPO_ROOT
+            / "models"
+            / "ensemble"
+            / "crop_recommendation"
+            / "ensemble_model.joblib"
+        ).resolve()
+    )
     app.state.prediction_type = (
         "crop_recommendation" if is_crop_model else "diagnosis"
     )
