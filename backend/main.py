@@ -6,18 +6,21 @@ import os
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
-from fastapi import FastAPI, File, HTTPException, Request, UploadFile
+from fastapi import FastAPI, File, HTTPException, Query, Request, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 import joblib
 import numpy as np
 from PIL import Image, UnidentifiedImageError
 
+from backend.db import init_db, list_diagnosis_logs, save_diagnosis_log
 from backend.llm_formatter import format_diagnosis_markdown
 from backend.llm_formatter.prompt_templates import assemble_markdown_report
 from backend.ml_engine.predict import predict_sensor_diagnosis
 from backend.schemas import (
     DiagnoseRequest,
     DiagnoseResponse,
+    DiagnosisHistoryItem,
+    DiagnosisHistoryResponse,
     DiagnosisOutput,
     ImageDiagnosisResponse,
     ShapDriver,
@@ -101,6 +104,7 @@ def _load_image_model(model_path: Path) -> Any:
     import keras
     return keras.models.load_model(model_path, compile=False)
 
+
 def _build_shap_explainer(model: Any, background_data: Any = None) -> Any:
     """Create a SHAP explainer once at startup if model and shap are available."""
     if model is None:
@@ -158,8 +162,6 @@ def _preprocess_leaf_image(raw_bytes: bytes) -> np.ndarray:
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    app.state.shap_explainer = None
-    app.state.prediction_type = "diagnosis"
     model_path = Path(
         os.getenv(
             "SENSOR_MODEL_PATH",
@@ -263,7 +265,8 @@ async def lifespan(app: FastAPI):
         app.state.image_model = None
 
     startup_summary = (
-        f"Startup: image_model={app.state.image_model is not None} "
+        f"Startup: db={getattr(app.state, 'db_ready', False)} "
+        f"image_model={app.state.image_model is not None} "
         f"sensor_model={app.state.model is not None} "
         f"scaler={app.state.scaler is not None} "
         f"shap={app.state.shap_explainer is not None}"
@@ -338,6 +341,7 @@ app.add_middleware(
 def health(request: Request) -> dict:
     return {
         "status": "ok",
+        "db_ready": getattr(request.app.state, "db_ready", False),
         "model_loaded": getattr(request.app.state, "model", None) is not None,
         "scaler_loaded": getattr(request.app.state, "scaler", None) is not None,
         "shap_loaded": getattr(request.app.state, "shap_explainer", None) is not None,
@@ -379,6 +383,34 @@ async def diagnose_image(
     probabilities: Dict[str, float] = {
         label: round(float(prob), 4) for label, prob in ranked
     }
+    message = (
+        "Not confident enough — please retake a clearer photo of a single leaf."
+        if is_low_confidence
+        else None
+    )
+    markdown_summary = (
+        f"### Leaf Image Diagnosis\n"
+        f"- **Primary Prediction:** {top_label} ({top_conf * 100:.1f}% confidence)\n"
+        f"- **Model Version:** {model_version}\n"
+        f"- **Status:** {message or 'High-confidence leaf classification'}"
+    )
+
+    try:
+        save_diagnosis_log(
+            prediction=top_label,
+            probabilities=probabilities,
+            truth_table_flags=[],
+            shap_drivers=[],
+            markdown_report=markdown_summary,
+            input_payload={
+                "source": "image",
+                "filename": file.filename,
+                "model_version": model_version,
+                "is_low_confidence": is_low_confidence,
+            },
+        )
+    except Exception as exc:
+        logger.warning("Failed to persist image diagnosis log: %s", exc)
 
     return ImageDiagnosisResponse(
         prediction=top_label,
@@ -386,11 +418,7 @@ async def diagnose_image(
         probabilities=probabilities,
         is_low_confidence=is_low_confidence,
         model_version=model_version,
-        message=(
-            "Not confident enough — please retake a clearer photo of a single leaf."
-            if is_low_confidence
-            else None
-        ),
+        message=message,
     )
 
 
@@ -437,6 +465,18 @@ def diagnose(payload: DiagnoseRequest, request: Request) -> DiagnosisOutput:
         thresholds=payload.thresholds,
     )
 
+    serialized_flags = [
+        {
+            "rule": flag.rule,
+            "status": flag.status,
+            **({"message": flag.message} if flag.message is not None else {}),
+        }
+        for flag in truth_table_flags
+    ]
+    serialized_drivers = [
+        {"feature": drv.feature, "impact": drv.impact} for drv in shap_drivers
+    ]
+
     contract_data = {
         "prediction_type": getattr(request.app.state, "prediction_type", "diagnosis"),
         "prediction": prediction,
@@ -444,9 +484,7 @@ def diagnose(payload: DiagnoseRequest, request: Request) -> DiagnosisOutput:
         "truth_table_flags": [
             {"rule": flag.rule, "status": flag.status} for flag in truth_table_flags
         ],
-        "shap_drivers": [
-            {"feature": drv.feature, "impact": drv.impact} for drv in shap_drivers
-        ],
+        "shap_drivers": serialized_drivers,
     }
 
     try:
@@ -457,6 +495,18 @@ def diagnose(payload: DiagnoseRequest, request: Request) -> DiagnosisOutput:
         logger.warning("LLM pipeline error (%s); using fallback report.", type(exc).__name__)
         markdown_metrics = _build_fallback_markdown(contract_data)
 
+    try:
+        save_diagnosis_log(
+            prediction=prediction,
+            probabilities=probabilities,
+            truth_table_flags=serialized_flags,
+            shap_drivers=serialized_drivers,
+            markdown_report=markdown_metrics,
+            input_payload=payload.model_dump(mode="json"),
+        )
+    except Exception as exc:
+        logger.warning("Failed to persist diagnosis log: %s", exc)
+
     return DiagnosisOutput(
         prediction=prediction,
         probabilities=probabilities,
@@ -465,3 +515,20 @@ def diagnose(payload: DiagnoseRequest, request: Request) -> DiagnosisOutput:
         shap_drivers=shap_drivers,
         shap_available=shap_available,
     )
+
+
+@app.get("/history", response_model=DiagnosisHistoryResponse)
+def get_history(
+    limit: int = Query(default=20, ge=1, le=100),
+    offset: int = Query(default=0, ge=0),
+) -> DiagnosisHistoryResponse:
+    try:
+        rows = list_diagnosis_logs(limit=limit, offset=offset)
+        items = [DiagnosisHistoryItem.model_validate(row) for row in rows]
+        return DiagnosisHistoryResponse(items=items, total=len(items))
+    except Exception as exc:
+        logger.error("Failed to retrieve diagnosis history (%s).", type(exc).__name__)
+        raise HTTPException(
+            status_code=500,
+            detail="Failed to retrieve diagnosis history from database.",
+        ) from exc

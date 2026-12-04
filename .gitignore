@@ -38,3 +38,4 @@ models/*.keras
 # Temporary analysis files
 data/processed/tomato_errors.csv
 data/processed/tomato_error_samples.png
+
