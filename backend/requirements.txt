@@ -1,21 +1,18 @@
 fastapi
 uvicorn
 pydantic
-python-dotenv
+python-dotenv>=1.0.1
 python-multipart
 openai
 numpy==2.5.4
+pandas==3.1.1
 scikit-learn==1.9.1
 joblib==1.6.0
 xgboost==3.4.1
 lightgbm==4.7.0
-
 pillow>=10.0.0
-
 --extra-index-url https://download.pytorch.org/whl/cpu
 keras>=3.0.0
 torch
 shap>=0.46.0
-psycopg[binary]
 psycopg[binary]>=3.2.0
-python-dotenv>=1.0.1

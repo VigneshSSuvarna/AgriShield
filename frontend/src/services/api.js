@@ -109,6 +109,14 @@ function formatApiError(error, defaultMessage) {
     cause: error,
   })
 }
+export async function getDiagnosisHistory(limit = 20, offset = 0, { signal } = {}) {
+  const response = await axios.get(`${API_BASE_URL}/history`, {
+    params: { limit, offset },
+    timeout: REQUEST_TIMEOUT_MS,
+    signal,
+  })
+  return response.data
+}
 
 // Check backend health and loaded models (with retries for cold starts)
 export async function checkBackendHealth(signal) {

@@ -1,9 +1,11 @@
+from datetime import datetime, timezone
 import io
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 from fastapi.testclient import TestClient
 from PIL import Image
+import pytest
 
 from backend.main import MAX_IMAGE_BYTES, app
 
@@ -29,6 +31,13 @@ VALID_PAYLOAD = {
 }
 
 
+@pytest.fixture(autouse=True)
+def _mock_db_calls():
+    """Prevent unit tests from opening live PostgreSQL connections on startup or logging."""
+    with patch("backend.main.init_db"), patch("backend.main.save_diagnosis_log"):
+        yield
+
+
 def _make_png_bytes(size=(64, 64), color=(40, 120, 40)) -> bytes:
     buf = io.BytesIO()
     Image.new("RGB", size, color).save(buf, format="PNG")
@@ -42,6 +51,7 @@ def test_health_reports_artifact_flags():
     assert response.status_code == 200
     body = response.json()
     assert body["status"] == "ok"
+    assert "db_ready" in body
     assert "model_loaded" in body
     assert "scaler_loaded" in body
     assert "shap_loaded" in body
@@ -49,7 +59,15 @@ def test_health_reports_artifact_flags():
     assert body["image_model_loaded"] is True
 
 
-def test_lifespan_initializes_app_state_once():
+def test_lifespan_initializes_app_state_once(monkeypatch):
+    for var in (
+        "SENSOR_MODEL_PATH",
+        "SENSOR_SCALER_PATH",
+        "SENSOR_CLASS_NAMES_PATH",
+        "SENSOR_FEATURE_ORDER",
+    ):
+        monkeypatch.delenv(var, raising=False)
+
     mock_model = MagicMock()
     mock_model.classes_ = ["Healthy Crop", "Fungal Blight Surge"]
     mock_model.predict_proba.return_value = [[0.8, 0.2]]
@@ -77,7 +95,10 @@ def test_lifespan_initializes_app_state_once():
 
                 with patch(
                     "backend.main.format_diagnosis_markdown",
-                    return_value=("### Diagnosis Summary\n- **Primary Prediction:** Healthy Crop (80% confidence)", 0.01),
+                    return_value=(
+                        "### Diagnosis Summary\n- **Primary Prediction:** Healthy Crop (80% confidence)",
+                        0.01,
+                    ),
                 ):
                     res = client.post("/diagnose", json=VALID_PAYLOAD)
                     assert res.status_code == 200
@@ -101,11 +122,17 @@ def test_diagnose_valid_request_returns_200_without_fake_shap():
 
     with patch(
         "backend.main.format_diagnosis_markdown",
-        return_value=("### Diagnosis Summary\n- **Primary Prediction:** Healthy Crop (82% confidence)", 0.01),
+        return_value=(
+            "### Diagnosis Summary\n- **Primary Prediction:** Healthy Crop (82% confidence)",
+            0.01,
+        ),
     ):
         with TestClient(app) as client:
             client.app.state.model = mock_model
+            client.app.state.scaler = None
             client.app.state.shap_explainer = None
+            client.app.state.class_names = None
+            client.app.state.prediction_type = "diagnosis"
             response = client.post("/diagnose", json=VALID_PAYLOAD)
 
     assert response.status_code == 200
@@ -139,7 +166,10 @@ def test_diagnose_llm_failure_falls_back_to_200_markdown():
     ):
         with TestClient(app) as client:
             client.app.state.model = mock_model
+            client.app.state.scaler = None
             client.app.state.shap_explainer = None
+            client.app.state.class_names = None
+            client.app.state.prediction_type = "diagnosis"
             response = client.post("/diagnose", json=VALID_PAYLOAD)
 
     assert response.status_code == 200
@@ -208,6 +238,30 @@ def test_diagnose_image_returns_503_when_missing_model():
 
     assert response.status_code == 503
     assert response.json()["detail"] == "Image model not loaded"
+
+
+def test_get_history_returns_persisted_logs():
+    sample_rows = [
+        {
+            "id": 1,
+            "created_at": datetime(2026, 12, 4, 12, 0, tzinfo=timezone.utc),
+            "prediction": "Healthy Crop",
+            "probabilities": {"Healthy Crop": 0.85, "Fungal Blight Surge": 0.15},
+            "truth_table_flags": [{"rule": "R1", "status": "TRUE"}],
+            "shap_drivers": [{"feature": "Moisture", "impact": 0.35}],
+            "markdown_report": "### Diagnosis Summary\n- **Primary Prediction:** Healthy Crop",
+            "input_payload": VALID_PAYLOAD,
+        }
+    ]
+    with patch("backend.main.list_diagnosis_logs", return_value=sample_rows) as mock_list:
+        with TestClient(app) as client:
+            response = client.get("/history?limit=10&offset=0")
+
+    assert response.status_code == 200
+    body = response.json()
+    assert body["total"] == 1
+    assert body["items"][0]["prediction"] == "Healthy Crop"
+    mock_list.assert_called_once_with(limit=10, offset=0)
 
 
 def test_cors_headers_on_preflight():

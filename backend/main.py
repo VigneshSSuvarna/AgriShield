@@ -26,8 +26,8 @@ from backend.schemas import (
     ShapDriver,
 )
 from backend.shap_explainer import compute_shap_drivers
-from backend.xai_rules.truth_table import build_truth_table_flags
 from backend.xai_rules.ensemble_shap import EnsembleSHAP
+from backend.xai_rules.truth_table import build_truth_table_flags
 
 logger = logging.getLogger(__name__)
 
@@ -46,6 +46,16 @@ DEFAULT_FEATURE_ORDER: List[str] = [
     "Temp",
     "Humidity",
     "Moisture",
+    "Rainfall",
+]
+
+CROP_ENSEMBLE_FEATURE_ORDER: List[str] = [
+    "N",
+    "P",
+    "K",
+    "Temp",
+    "Humidity",
+    "Soil_pH",
     "Rainfall",
 ]
 
@@ -102,6 +112,7 @@ def _load_image_model(model_path: Path) -> Any:
     os.environ.setdefault("KERAS_BACKEND", "torch")
     os.environ.setdefault("KERAS_HOME", str(BACKEND_DIR / ".keras"))
     import keras
+
     return keras.models.load_model(model_path, compile=False)
 
 
@@ -176,6 +187,9 @@ async def lifespan(app: FastAPI):
             exc,
         )
 
+    crop_model_path = (
+        REPO_ROOT / "models" / "ensemble" / "crop_recommendation" / "ensemble_model.joblib"
+    )
     model_path = Path(
         os.getenv(
             "SENSOR_MODEL_PATH",
@@ -188,15 +202,24 @@ async def lifespan(app: FastAPI):
             BACKEND_DIR / "models" / "sensor_scaler.joblib",
         )
     )
+
+    is_crop_model = model_path.resolve() == crop_model_path.resolve()
+
     feature_order_env = os.getenv("SENSOR_FEATURE_ORDER", "").strip()
     if feature_order_env:
         app.state.feature_order = [
             col.strip() for col in feature_order_env.split(",") if col.strip()
         ]
+    elif is_crop_model:
+        app.state.feature_order = list(CROP_ENSEMBLE_FEATURE_ORDER)
     else:
         app.state.feature_order = list(DEFAULT_FEATURE_ORDER)
 
     app.state.class_names = _load_class_names(os.getenv("SENSOR_CLASS_NAMES_PATH"))
+    if is_crop_model and app.state.class_names is None:
+        app.state.class_names = _load_class_names(
+            str(REPO_ROOT / "models" / "ensemble" / "crop_recommendation" / "class_names.json")
+        )
 
     try:
         app.state.model = joblib.load(model_path) if model_path.exists() else None
@@ -237,28 +260,20 @@ async def lifespan(app: FastAPI):
         app.state.scaler = None
         app.state.shap_explainer = None
 
-    is_crop_model = (
-        app.state.model is not None
-        and model_path.resolve()
-        == (
-            REPO_ROOT
-            / "models"
-            / "ensemble"
-            / "crop_recommendation"
-            / "ensemble_model.joblib"
-        ).resolve()
-    )
     app.state.prediction_type = (
-        "crop_recommendation" if is_crop_model else "diagnosis"
+        "crop_recommendation" if (app.state.model is not None and is_crop_model) else "diagnosis"
     )
-    if app.state.model is not None and is_crop_model:
-        try:
-            app.state.shap_explainer = EnsembleSHAP(
-                background_size=30, model=app.state.model
-            )
-            logger.info("Full ensemble SHAP initialized successfully")
-        except Exception as exc:
-            logger.warning("Ensemble SHAP initialization failed: %s", exc)
+    if app.state.model is not None:
+        if is_crop_model:
+            try:
+                app.state.shap_explainer = EnsembleSHAP(
+                    background_size=30, model=app.state.model
+                )
+                logger.info("Full ensemble SHAP initialized successfully.")
+            except Exception as exc:
+                logger.warning("Ensemble SHAP initialization failed: %s", exc)
+        else:
+            app.state.shap_explainer = _build_shap_explainer(app.state.model)
 
     image_model_path = Path(
         os.getenv(
@@ -489,6 +504,11 @@ def diagnose(payload: DiagnoseRequest, request: Request) -> DiagnosisOutput:
             "rule": flag.rule,
             "status": flag.status,
             **({"message": flag.message} if flag.message is not None else {}),
+            **(
+                {"remediation": flag.remediation}
+                if getattr(flag, "remediation", None) is not None
+                else {}
+            ),
         }
         for flag in truth_table_flags
     ]
