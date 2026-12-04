@@ -8,6 +8,7 @@ class TruthTableFlag(BaseModel):
     rule: str
     status: str
     message: Optional[str] = None
+    remediation: Optional[Dict[str, Any]] = None
 
 
 class ShapDriver(BaseModel):

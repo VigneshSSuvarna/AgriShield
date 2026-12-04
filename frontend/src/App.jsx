@@ -3,6 +3,7 @@ import Navbar from './components/Navbar'
 import Home from './pages/Home'
 import Detection from './pages/Detection'
 import Results from './pages/Results'
+import History from './pages/History'
 import DiseaseInfo from './pages/DiseaseInfo'
 import {
   checkBackendHealth,
@@ -234,6 +235,10 @@ function App() {
             isDemo={demoMode}
             setPage={navigateTo}
           />
+        )}
+
+        {page === 'history' && (
+          <History setPage={navigateTo} />
         )}
 
         {page === 'diseases' && (
