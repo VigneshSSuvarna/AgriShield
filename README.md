@@ -166,3 +166,37 @@ npm run lint
 3. **Deployed frontend (Vercel):**
    In your Vercel project settings, set `VITE_API_URL` to your deployed backend URL (for example, your Render service URL) and redeploy so the frontend does not fall back to `http://127.0.0.1:8000`.
 
+# AgriShield — Explainable Crop Health & Pest Expert System
+
+AgriShield is a full-stack agronomic decision-support platform combining a **Soft-Voting ML Ensemble** (Random Forest, XGBoost, LightGBM), a **MobileNetV2 Leaf Disease Classifier**, **SHAP feature attributions**, a **10-rule Boolean Agronomic Truth-Table Engine**, **LLM-synthesized Markdown reporting**, and **PostgreSQL diagnostic history**.
+
+- **Frontend (Vercel):** `https://agri-shield-black.vercel.app`
+- **Backend API (Render):** `https://agrishield-ifci.onrender.com`
+
+---
+
+## System Architecture & Data Flow
+
+```mermaid
+flowchart LR
+    UI[React + Vite Frontend] -->|POST /diagnose JSON| API[FastAPI Backend]
+    UI -->|POST /diagnose-image JPG/PNG| API
+    UI -->|GET /history| API
+
+    API --> PRE[Input Validation & StandardScaler]
+    PRE --> ML[Soft-Voting Ensemble: RF + XGB + LGBM]
+    PRE --> SHAP[SHAP Feature Explainer]
+    PRE --> RULES[10-Rule Boolean Truth Table Engine]
+
+    ML --> CONTRACT[Structured Diagnosis Contract]
+    SHAP --> CONTRACT
+    RULES --> CONTRACT
+
+    CONTRACT --> LLM[LLM Formatter: prompt_templates.py + Fallback]
+    LLM --> DB[(Aiven PostgreSQL: diagnosis_logs)]
+    LLM --> UI
+    DB --> UI
+
+    API -->|224x224 Normalized Tensor| CNN[MobileNetV2 Leaf Model]
+    CNN --> DB
+    CNN --> UI
