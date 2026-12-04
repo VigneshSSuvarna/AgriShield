@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import Navbar from './components/Navbar'
 import Home from './pages/Home'
 import Detection from './pages/Detection'
@@ -24,58 +24,25 @@ function App() {
     scaler_loaded: false,
     shap_loaded: false,
     image_model_loaded: false,
-    error: null,
-    url: '',
   })
   const abortControllerRef = useRef(null)
-  const healthControllerRef = useRef(null)
 
-  const runHealthCheck = useCallback(() => {
-    if (healthControllerRef.current) {
-      healthControllerRef.current.abort()
-    }
-
+  useEffect(() => {
     const controller = new AbortController()
-    healthControllerRef.current = controller
 
     checkBackendHealth(controller.signal).then((status) => {
-      if (controller.signal.aborted) return
-
-      setBackendHealth({
-        checked: true,
-        ...status,
-      })
-    })
-  }, [])
-
-  useEffect(() => {
-    runHealthCheck()
-
-    return () => {
-      if (healthControllerRef.current) {
-        healthControllerRef.current.abort()
-        healthControllerRef.current = null
+      if (!controller.signal.aborted) {
+        setBackendHealth({
+          checked: true,
+          ...status,
+        })
       }
-    }
-  }, [runHealthCheck])
-
-  useEffect(() => {
-    if (!backendHealth.checked || backendHealth.reachable) {
-      return undefined
-    }
-
-    const timerId = setTimeout(() => {
-      runHealthCheck()
-    }, 15000)
+    })
 
     return () => {
-      clearTimeout(timerId)
+      controller.abort()
     }
-  }, [backendHealth.checked, backendHealth.reachable, runHealthCheck])
-
-  const retryHealthCheck = useCallback(() => {
-    runHealthCheck()
-  }, [runHealthCheck])
+  }, [])
 
   const backendReady = Boolean(
     backendHealth.reachable && backendHealth.image_model_loaded
@@ -162,13 +129,6 @@ function App() {
         }
       }
 
-      setBackendHealth((prev) => ({
-        ...prev,
-        checked: true,
-        reachable: true,
-        image_model_loaded: true,
-        error: null,
-      }))
       setSelectedImage(image)
       setPrediction(combinedResult)
       setDemoMode(false)
@@ -219,7 +179,6 @@ function App() {
             onDetect={handleDetection}
             onCancel={handleCancelDetection}
             onPreviewDemo={handleDemo}
-            onRetryHealth={retryHealthCheck}
             isLoading={isLoading}
             error={error}
             backendReady={backendReady}

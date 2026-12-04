@@ -1,6 +1,9 @@
 import { useEffect, useRef } from 'react'
 import { diseases } from '../data/diseases'
 import TruthTableCard from '../components/TruthTableCard'
+import GradCamPanel from '../components/GradCamPanel'
+import ImageRulePanel from '../components/ImageRulePanel'
+import { getImageRulesMarkdown } from '../utils/imageRules'
 import MarkdownReport from '../components/MarkdownReport'
 
 function formatClassLabel(rawLabel) {
@@ -75,9 +78,7 @@ function Results({
         0,
         Math.min(
           100,
-          rawConfidence <= 1
-            ? rawConfidence * 100
-            : rawConfidence
+          rawConfidence
         )
       )
     : null
@@ -118,7 +119,7 @@ function Results({
       result.verification ||
       (Array.isArray(result.truth_table_flags) && result.truth_table_flags.length > 0
         ? 'Evaluated from submitted field sensor readings'
-        : '')
+        : 'Not provided by the backend.')
 
   // Optional backend logic flags (only present when sensors were submitted)
   const logicFlags =
@@ -193,7 +194,20 @@ ${verification}
     : typeof result.markdown_metrics === 'string' &&
         result.markdown_metrics.trim()
       ? result.markdown_metrics
-      : ''
+      : isLowConfidence
+        ? `## Low Confidence
+
+${result.message || 'Please retake a clearer leaf photograph.'}`
+        : generatedMarkdown
+
+  const heatmap = isDemo
+    ? null
+    : result.heatmap ?? result.image_analysis?.heatmap ?? null
+
+  const markdownWithRules = [
+    markdown,
+    getImageRulesMarkdown(result, heatmap),
+  ].filter(Boolean).join('\n\n')
 
   return (
     <main className="animate-page-enter mx-auto max-w-6xl px-4 py-8 sm:px-6 sm:py-12">
@@ -389,6 +403,20 @@ ${verification}
 
       </section>
 
+      {/* CNN image explanation */}
+      <GradCamPanel
+        image={image}
+        heatmap={heatmap}
+        isDemo={isDemo}
+      />
+
+      {/* Image-based reasoning and truth table */}
+      <ImageRulePanel
+        prediction={result}
+        heatmap={heatmap}
+        isDemo={isDemo}
+      />
+
       {/* Top-3 Probabilities (shown when returned by backend) */}
       {topProbabilities.length > 0 && (
         <section className="mt-6 rounded-lg border border-rule bg-card p-5 sm:p-7">
@@ -528,13 +556,25 @@ ${verification}
         />
       )}
 
-      {/* Markdown report component (shown in demo mode or when backend returned markdown_metrics) */}
-      {markdown && (
-        <MarkdownReport
-          markdown={markdown}
-          isDemo={isDemo}
-        />
-      )}
+      {/* General verification information */}
+      <section className="mt-6 rounded-lg border border-rule bg-card p-5 sm:p-7">
+        <h2 className="font-serif text-lg font-semibold text-ink">
+          Verification Information
+        </h2>
+        <p className="mt-3 text-sm leading-relaxed text-ink-muted">
+          {verification}
+        </p>
+        <p className="mt-2 text-xs text-ink-faint">
+          Verification information does not independently
+          confirm that the CNN diagnosis is correct.
+        </p>
+      </section>
+
+      {/* Diagnosis, verification and image-rule report */}
+      <MarkdownReport
+        markdown={markdownWithRules}
+        isDemo={isDemo}
+      />
 
       {/* Navigation */}
       <div className="mt-10 flex flex-wrap items-center gap-3 border-t border-rule pt-8">

@@ -237,50 +237,28 @@ function TruthTableCard({
           <div className="mt-3 divide-y divide-rule rounded border border-rule bg-paper">
 
             {flags.map((flag, index) => {
-              const statusText = String(flag.status || '').trim()
-              const normalizedStatus = statusText.toUpperCase()
-              const isTrue =
-                normalizedStatus === 'TRUE' ||
-                normalizedStatus.includes('ALLOWED')
-              const isUnknown = normalizedStatus === 'UNKNOWN'
-
-              const badgeClass = isTrue
-                ? 'border-healthy/30 bg-healthy-soft text-healthy'
-                : isUnknown
-                  ? 'border-caution/30 bg-caution-soft text-caution'
-                  : 'border-disease/30 bg-disease-soft text-disease'
-
-              const suggestions = Array.isArray(flag.remediation?.suggestions)
-                ? flag.remediation.suggestions
-                : []
+              const statusText = String(flag.status || '')
+              const allowed =
+                statusText.toLowerCase().includes('allowed')
 
               return (
-                <div key={index} className="px-4 py-3">
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <span className="text-sm font-medium text-ink">
-                      {flag.rule}
-                    </span>
+                <div
+                  key={index}
+                  className="flex flex-wrap items-center justify-between gap-2 px-4 py-3"
+                >
+                  <span className="text-sm text-ink">
+                    {flag.rule}
+                  </span>
 
-                    <span
-                      className={`rounded border px-2.5 py-0.5 font-mono text-xs font-medium ${badgeClass}`}
-                    >
-                      {statusText || 'Unknown'}
-                    </span>
-                  </div>
-
-                  {flag.message && (
-                    <p className="mt-1 text-xs text-ink-muted">
-                      {flag.message}
-                    </p>
-                  )}
-
-                  {suggestions.length > 0 && (
-                    <ul className="mt-1.5 list-disc space-y-0.5 pl-5 text-xs text-ink-muted marker:text-accent">
-                      {suggestions.map((tip, tipIndex) => (
-                        <li key={tipIndex}>{tip}</li>
-                      ))}
-                    </ul>
-                  )}
+                  <span
+                    className={`rounded border px-2.5 py-0.5 font-mono text-xs font-medium ${
+                      allowed
+                        ? 'border-healthy/30 bg-healthy-soft text-healthy'
+                        : 'border-disease/30 bg-disease-soft text-disease'
+                    }`}
+                  >
+                    {statusText || 'Unknown'}
+                  </span>
                 </div>
               )
             })}
