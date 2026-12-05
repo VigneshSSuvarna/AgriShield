@@ -636,3 +636,95 @@ def get_history(
             status_code=500,
             detail="Failed to retrieve diagnosis history from database.",
         ) from exc
+
+# ---------- Protected History deletion (admin-only) ----------
+# HISTORY_ADMIN_KEY must be set as a secret on the backend (Render).
+# Never embed it in the Vite frontend or commit it into Git.
+import hmac as _history_hmac
+import os as _history_os
+from fastapi import Header as _HistoryHeader
+
+
+def _history_require_admin(provided_key: str | None) -> None:
+    configured_key = _history_os.environ.get("HISTORY_ADMIN_KEY", "")
+    if len(configured_key) < 24:
+        raise HTTPException(
+            status_code=503,
+            detail="History deletion is not configured on the server.",
+        )
+    if not provided_key or not _history_hmac.compare_digest(provided_key, configured_key):
+        raise HTTPException(status_code=403, detail="Invalid History admin key.")
+
+
+def _history_connect():
+    database_url = _history_os.environ.get("DATABASE_URL", "")
+    if not database_url:
+        raise HTTPException(status_code=503, detail="History database is unavailable.")
+    try:
+        import psycopg
+    except ImportError:
+        import psycopg2 as psycopg
+    return psycopg.connect(database_url)
+
+
+@app.delete("/history/{record_id}")
+def delete_history_record(
+    record_id: int,
+    x_history_admin_key: str | None = _HistoryHeader(default=None, alias="X-History-Admin-Key"),
+):
+    _history_require_admin(x_history_admin_key)
+    if record_id < 1:
+        raise HTTPException(status_code=400, detail="Invalid diagnosis ID.")
+
+    try:
+        conn = _history_connect()
+    except HTTPException:
+        raise
+    except Exception as exc:
+        logger.error("Failed to connect to history database (%s).", type(exc).__name__)
+        raise HTTPException(status_code=500, detail="Unable to connect to history database.") from exc
+
+    try:
+        with conn.cursor() as cursor:
+            cursor.execute("DELETE FROM diagnosis_logs WHERE id = %s RETURNING id", (record_id,))
+            deleted = cursor.fetchone()
+        conn.commit()
+    except Exception as exc:
+        conn.rollback()
+        logger.error("Failed to delete history record (%s).", type(exc).__name__)
+        raise HTTPException(status_code=500, detail="Failed to delete diagnosis.") from exc
+    finally:
+        conn.close()
+
+    if deleted is None:
+        raise HTTPException(status_code=404, detail="Diagnosis not found.")
+    return {"deleted": True, "id": record_id}
+
+
+@app.delete("/history")
+def clear_all_diagnosis_history(
+    x_history_admin_key: str | None = _HistoryHeader(default=None, alias="X-History-Admin-Key"),
+):
+    _history_require_admin(x_history_admin_key)
+
+    try:
+        conn = _history_connect()
+    except HTTPException:
+        raise
+    except Exception as exc:
+        logger.error("Failed to connect to history database (%s).", type(exc).__name__)
+        raise HTTPException(status_code=500, detail="Unable to connect to history database.") from exc
+
+    try:
+        with conn.cursor() as cursor:
+            cursor.execute("DELETE FROM diagnosis_logs")
+            deleted_count = cursor.rowcount
+        conn.commit()
+    except Exception as exc:
+        conn.rollback()
+        logger.error("Failed to clear diagnosis history (%s).", type(exc).__name__)
+        raise HTTPException(status_code=500, detail="Failed to clear diagnosis history.") from exc
+    finally:
+        conn.close()
+
+    return {"deleted": True, "deleted_count": deleted_count}
