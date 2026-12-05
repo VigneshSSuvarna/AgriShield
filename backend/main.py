@@ -1,4 +1,5 @@
 from contextlib import asynccontextmanager
+import asyncio
 import io
 import json
 import logging
@@ -128,8 +129,6 @@ def _build_shap_explainer(model: Any, background_data: Any = None) -> Any:
         try:
             return shap.Explainer(model)
         except Exception:
-            # VotingClassifier ensembles aren't directly supported without a masker;
-            # fall back to the first fitted tree estimator (RF / XGB / LGBM).
             if hasattr(model, "estimators_") and model.estimators_:
                 return shap.TreeExplainer(model.estimators_[0])
             raise
@@ -166,7 +165,6 @@ def _preprocess_leaf_image(raw_bytes: bytes) -> np.ndarray:
         resized = rgb_img.resize(IMAGE_SIZE, Image.Resampling.BILINEAR)
         arr = np.asarray(resized, dtype=np.float32)
 
-    # Matches tf.keras.applications.mobilenet_v2.preprocess_input: scale [0, 255] -> [-1, 1]
     arr = (arr / 127.5) - 1.0
     return np.expand_dims(arr, axis=0)
 
@@ -340,6 +338,7 @@ def _build_fallback_markdown(contract_data: dict) -> str:
 
 def _get_allowed_origins() -> List[str]:
     defaults = [
+        "https://agri-shield-black.vercel.app",
         "http://localhost:5173",
         "http://127.0.0.1:5173",
     ]
@@ -364,7 +363,7 @@ app = FastAPI(title="AgriShield Diagnosis API", lifespan=lifespan)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=_get_allowed_origins(),
-    allow_origin_regex=r"^(https://.*\.vercel\.app|https?://(localhost|127\.0\.0\.1)(:\d+)?)$",
+    allow_origin_regex=r"^https://([a-zA-Z0-9-]+\.)*vercel\.app$|^https?://(localhost|127\.0\.0\.1)(:\d+)?$",
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
@@ -399,7 +398,17 @@ async def diagnose_image(
     raw_bytes = await file.read()
     batch = _preprocess_leaf_image(raw_bytes)
 
-    raw_probs = np.asarray(image_model.predict(batch, verbose=0)[0], dtype=float).ravel()
+    try:
+        raw_probs = await asyncio.to_thread(
+            lambda: np.asarray(image_model.predict(batch, verbose=0)[0], dtype=float).ravel()
+        )
+    except Exception as exc:
+        logger.exception("Image model inference failed: %s", exc)
+        raise HTTPException(
+            status_code=500,
+            detail="Image model inference failed.",
+        ) from exc
+
     if raw_probs.size != len(class_names) or not np.all(np.isfinite(raw_probs)):
         raise HTTPException(
             status_code=500,
