@@ -17,6 +17,10 @@ from PIL import Image, UnidentifiedImageError
 from backend.db import init_db, list_diagnosis_logs, save_diagnosis_log
 from backend.llm_formatter import format_diagnosis_markdown
 from backend.llm_formatter.prompt_templates import assemble_markdown_report
+from backend.ml_engine.input_validation import (
+    clamp_sensor_features,
+    detect_distribution_anomalies,
+)
 from backend.ml_engine.predict import predict_sensor_diagnosis
 from backend.schemas import (
     DiagnoseRequest,
@@ -39,6 +43,13 @@ REPO_ROOT = BACKEND_DIR.parent
 MAX_IMAGE_BYTES = 10 * 1024 * 1024
 ALLOWED_IMAGE_FORMATS = {"JPEG", "PNG"}
 IMAGE_SIZE = (224, 224)
+MIN_IMAGE_CONFIDENCE = 0.75
+MIN_SATURATED_PIXEL_RATIO = 0.05
+SUPPORTED_CROP_PREFIXES = (
+    "Corn_(maize)___",
+    "Potato___",
+    "Tomato___",
+)
 
 DEFAULT_FEATURE_ORDER: List[str] = [
     "N",
@@ -220,6 +231,20 @@ def _preprocess_leaf_image(raw_bytes: bytes) -> np.ndarray:
     return np.expand_dims(arr, axis=0)
 
 
+def _has_leaf_color_signal(batch: np.ndarray) -> bool:
+    rgb = np.clip((batch[0] + 1.0) * 127.5, 0, 255)
+    channel_max = np.max(rgb, axis=2)
+    channel_min = np.min(rgb, axis=2)
+    saturation = np.divide(
+        channel_max - channel_min,
+        channel_max,
+        out=np.zeros_like(channel_max),
+        where=channel_max > 0,
+    )
+    saturated_pixels = (channel_max > 24) & (saturation > 0.12)
+    return float(np.mean(saturated_pixels)) >= MIN_SATURATED_PIXEL_RATIO
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     app.state.shap_explainer = None
@@ -330,7 +355,10 @@ async def lifespan(app: FastAPI):
         "IMAGE_MODEL_VERSION", image_model_path.name
     )
     app.state.confidence_threshold = float(
-        os.getenv("IMAGE_CONFIDENCE_THRESHOLD", "0.60")
+        max(
+            MIN_IMAGE_CONFIDENCE,
+            min(float(os.getenv("IMAGE_CONFIDENCE_THRESHOLD", "0.75")), 1.0),
+        )
     )
 
     gc.collect()
@@ -446,6 +474,19 @@ async def diagnose_image(
 
     raw_bytes = await file.read()
     batch = _preprocess_leaf_image(raw_bytes)
+    if not _has_leaf_color_signal(batch):
+        return ImageDiagnosisResponse(
+            prediction="Unsupported image",
+            confidence=0.0,
+            probabilities={},
+            is_low_confidence=True,
+            model_version=model_version,
+            message=(
+                "This image does not look like a supported leaf photo. "
+                "Upload a clear leaf image of tomato, potato, or corn."
+            ),
+            classification_status="unsupported",
+        )
 
     def _run_image_pred() -> np.ndarray:
         input_name = image_model.get_inputs()[0].name
@@ -476,12 +517,35 @@ async def diagnose_image(
     )
 
     top_label, top_conf = ranked[0]
+    if not top_label.startswith(SUPPORTED_CROP_PREFIXES):
+        return ImageDiagnosisResponse(
+            prediction="Unsupported crop",
+            confidence=0.0,
+            probabilities={},
+            is_low_confidence=True,
+            model_version=model_version,
+            message=(
+                "This crop is outside the model's supported classes. "
+                "The model is trained only on tomato, potato, and corn leaves."
+            ),
+            classification_status="unsupported",
+        )
+
     is_low_confidence = bool(top_conf < threshold)
+    classification_status = (
+        "uncertain"
+        if is_low_confidence
+        else "healthy"
+        if top_label.lower().endswith("___healthy")
+        else "diseased"
+    )
     probabilities: Dict[str, float] = {
         label: round(float(prob), 4) for label, prob in ranked
     }
     message = (
-        "Not confident enough — please retake a clearer photo of a single leaf."
+        "Could not confidently confirm a tomato, potato, or corn leaf. "
+        "This model is trained only on those three crops; upload a clear, "
+        "close-up photo of one leaf."
         if is_low_confidence
         else None
     )
@@ -489,7 +553,7 @@ async def diagnose_image(
         f"### Leaf Image Diagnosis\n"
         f"- **Primary Prediction:** {top_label} ({top_conf * 100:.1f}% confidence)\n"
         f"- **Model Version:** {model_version}\n"
-        f"- **Status:** {message or 'High-confidence leaf classification'}"
+        f"- **Status:** {message or classification_status.title()}"
     )
 
     try:
@@ -504,6 +568,7 @@ async def diagnose_image(
                 "filename": file.filename,
                 "model_version": model_version,
                 "is_low_confidence": is_low_confidence,
+                "classification_status": classification_status,
             },
         )
     except Exception as exc:
@@ -516,6 +581,7 @@ async def diagnose_image(
         is_low_confidence=is_low_confidence,
         model_version=model_version,
         message=message,
+        classification_status=classification_status,
     )
 
 
@@ -530,8 +596,21 @@ def diagnose(payload: DiagnoseRequest, request: Request) -> DiagnosisOutput:
     if model is None:
         raise HTTPException(status_code=503, detail="Model not loaded")
 
+    sanitized_values, warnings = clamp_sensor_features(
+        payload.model_dump(), feature_order
+    )
+    sanitized_payload = payload.model_copy(update=sanitized_values)
+    warnings.extend(
+        detect_distribution_anomalies(
+            sanitized_values,
+            feature_order,
+            model,
+            scaler,
+        )
+    )
+
     prediction, probabilities = predict_sensor_diagnosis(
-        payload=payload,
+        payload=sanitized_payload,
         model=model,
         scaler=scaler,
         feature_order=feature_order,
@@ -543,7 +622,7 @@ def diagnose(payload: DiagnoseRequest, request: Request) -> DiagnosisOutput:
     if explainer is not None:
         try:
             shap_drivers = compute_shap_drivers(
-                payload=payload,
+                payload=sanitized_payload,
                 model=model,
                 scaler=scaler,
                 feature_order=feature_order,
@@ -559,7 +638,7 @@ def diagnose(payload: DiagnoseRequest, request: Request) -> DiagnosisOutput:
             gc.collect()
 
     truth_table_flags = build_truth_table_flags(
-        payload=payload,
+        payload=sanitized_payload,
         prediction=prediction,
         thresholds=payload.thresholds,
     )
@@ -585,6 +664,7 @@ def diagnose(payload: DiagnoseRequest, request: Request) -> DiagnosisOutput:
         "prediction_type": getattr(request.app.state, "prediction_type", "diagnosis"),
         "prediction": prediction,
         "probabilities": probabilities,
+        "warnings": warnings,
         "truth_table_flags": [
             {"rule": flag.rule, "status": flag.status} for flag in truth_table_flags
         ],
@@ -618,6 +698,7 @@ def diagnose(payload: DiagnoseRequest, request: Request) -> DiagnosisOutput:
         truth_table_flags=truth_table_flags,
         shap_drivers=shap_drivers,
         shap_available=shap_available,
+        warnings=warnings,
     )
 
 

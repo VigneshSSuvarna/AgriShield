@@ -1,10 +1,12 @@
 from datetime import datetime, timezone
 import io
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 from fastapi.testclient import TestClient
-from PIL import Image
+import numpy as np
+from PIL import Image, ImageDraw
 import pytest
 
 from backend.main import MAX_IMAGE_BYTES, app
@@ -30,6 +32,18 @@ VALID_PAYLOAD = {
     "registered_treatment_available": True,
 }
 
+IMAGE_CLASS_NAMES = [
+    "Corn_(maize)___Common_rust_",
+    "Corn_(maize)___Northern_Leaf_Blight",
+    "Corn_(maize)___healthy",
+    "Potato___Early_blight",
+    "Potato___Late_blight",
+    "Potato___healthy",
+    "Tomato___Early_blight",
+    "Tomato___Late_blight",
+    "Tomato___healthy",
+]
+
 
 @pytest.fixture(autouse=True)
 def _mock_db_calls():
@@ -42,6 +56,24 @@ def _make_png_bytes(size=(64, 64), color=(40, 120, 40)) -> bytes:
     buf = io.BytesIO()
     Image.new("RGB", size, color).save(buf, format="PNG")
     return buf.getvalue()
+
+
+def _make_monochrome_png_bytes() -> bytes:
+    image = Image.new("RGB", (96, 96), "white")
+    draw = ImageDraw.Draw(image)
+    for position in range(0, 96, 12):
+        draw.rectangle((position, 0, position + 5, 95), fill="black")
+        draw.rectangle((0, position, 95, position + 5), fill="black")
+    buffer = io.BytesIO()
+    image.save(buffer, format="PNG")
+    return buffer.getvalue()
+
+
+def _mock_image_model(probabilities):
+    model = MagicMock()
+    model.get_inputs.return_value = [SimpleNamespace(name="input")]
+    model.run.return_value = [np.asarray([probabilities], dtype=float)]
+    return model
 
 
 def test_health_reports_artifact_flags():
@@ -147,12 +179,50 @@ def test_diagnose_valid_request_returns_200_without_fake_shap():
 
 def test_diagnose_invalid_schema_returns_422():
     bad_payload = dict(VALID_PAYLOAD)
-    bad_payload["Soil_pH"] = 99.0
+    bad_payload.pop("Soil_pH")
 
     with TestClient(app) as client:
         response = client.post("/diagnose", json=bad_payload)
 
     assert response.status_code == 422
+
+
+def test_diagnose_clamps_extreme_readings_and_returns_warnings():
+    observed_rows = []
+    mock_model = MagicMock()
+    mock_model.classes_ = ["Healthy Crop", "Fungal Blight Surge"]
+    mock_model.predict_proba.side_effect = lambda rows: (
+        observed_rows.append(rows.copy()) or [[0.8, 0.2]]
+    )
+    mock_scaler = MagicMock()
+    mock_scaler.mean_ = [0.0] * 8
+    mock_scaler.scale_ = [1.0] * 8
+    mock_scaler.transform.side_effect = lambda rows: rows
+    extreme_payload = dict(VALID_PAYLOAD)
+    extreme_payload.update({"N": -20, "Soil_pH": 20, "Temp": 90})
+
+    with patch(
+        "backend.main.format_diagnosis_markdown",
+        return_value=("### Diagnosis Summary", 0.01),
+    ):
+        with TestClient(app) as client:
+            client.app.state.model = mock_model
+            client.app.state.scaler = mock_scaler
+            client.app.state.shap_explainer = None
+            client.app.state.class_names = None
+            client.app.state.prediction_type = "diagnosis"
+            response = client.post("/diagnose", json=extreme_payload)
+
+    assert response.status_code == 200
+    body = response.json()
+    assert len(body["warnings"]) > 3
+    assert "was clamped to 0" in body["warnings"][0]
+    assert "was clamped to 14" in body["warnings"][1]
+    assert "was clamped to 70" in body["warnings"][2]
+    assert any("jointly outside" in warning for warning in body["warnings"])
+    assert observed_rows[0][0, 0] == 0
+    assert observed_rows[0][0, 3] == 14
+    assert observed_rows[0][0, 4] == 70
 
 
 def test_diagnose_llm_failure_falls_back_to_200_markdown():
@@ -195,6 +265,88 @@ def test_diagnose_image_valid_png_returns_real_prediction():
     assert abs(sum(body["probabilities"].values()) - 1.0) < 0.02
     assert isinstance(body["is_low_confidence"], bool)
     assert body["model_version"] in {"best_agri_finetuned.onnx", "best_agri_finetuned.keras"}
+
+
+def test_diagnose_image_rejects_monochrome_non_leaf_before_inference():
+    model = _mock_image_model([1 / len(IMAGE_CLASS_NAMES)] * len(IMAGE_CLASS_NAMES))
+    with TestClient(app) as client:
+        client.app.state.image_model = model
+        client.app.state.image_class_names = IMAGE_CLASS_NAMES
+        response = client.post(
+            "/diagnose-image",
+            files={"file": ("qr.png", _make_monochrome_png_bytes(), "image/png")},
+        )
+
+    assert response.status_code == 200
+    body = response.json()
+    assert body["classification_status"] == "unsupported"
+    assert "tomato, potato, or corn" in body["message"]
+    assert body["probabilities"] == {}
+    model.run.assert_not_called()
+
+
+def test_diagnose_image_marks_screenshot_confidence_as_uncertain():
+    probabilities = np.full(len(IMAGE_CLASS_NAMES), 0.006214285714285714)
+    probabilities[2] = 0.6648
+    probabilities[7] = 0.2917
+    model = _mock_image_model(probabilities)
+
+    with TestClient(app) as client:
+        client.app.state.image_model = model
+        client.app.state.image_class_names = IMAGE_CLASS_NAMES
+        client.app.state.confidence_threshold = 0.75
+        response = client.post(
+            "/diagnose-image",
+            files={"file": ("leaf.png", _make_png_bytes(), "image/png")},
+        )
+
+    assert response.status_code == 200
+    body = response.json()
+    assert body["classification_status"] == "uncertain"
+    assert body["is_low_confidence"] is True
+    assert body["prediction"] == "Corn_(maize)___healthy"
+    assert "trained only on those three crops" in body["message"]
+
+
+@pytest.mark.parametrize(
+    ("class_index", "expected_status"),
+    [(2, "healthy"), (7, "diseased")],
+)
+def test_diagnose_image_reports_healthy_or_diseased_only_when_confident(
+    class_index, expected_status
+):
+    probabilities = np.full(len(IMAGE_CLASS_NAMES), 0.01)
+    probabilities[class_index] = 0.92
+    probabilities /= probabilities.sum()
+    model = _mock_image_model(probabilities)
+
+    with TestClient(app) as client:
+        client.app.state.image_model = model
+        client.app.state.image_class_names = IMAGE_CLASS_NAMES
+        client.app.state.confidence_threshold = 0.75
+        response = client.post(
+            "/diagnose-image",
+            files={"file": ("leaf.png", _make_png_bytes(), "image/png")},
+        )
+
+    assert response.status_code == 200
+    assert response.json()["classification_status"] == expected_status
+
+
+def test_diagnose_image_rejects_prediction_from_unsupported_crop():
+    model = _mock_image_model([0.99])
+    with TestClient(app) as client:
+        client.app.state.image_model = model
+        client.app.state.image_class_names = ["Apple___healthy"]
+        response = client.post(
+            "/diagnose-image",
+            files={"file": ("leaf.png", _make_png_bytes(), "image/png")},
+        )
+
+    assert response.status_code == 200
+    body = response.json()
+    assert body["classification_status"] == "unsupported"
+    assert "trained only on tomato, potato, and corn" in body["message"]
 
 
 def test_diagnose_image_rejects_wrong_format_and_empty_and_oversize():

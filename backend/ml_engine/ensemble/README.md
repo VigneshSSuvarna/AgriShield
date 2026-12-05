@@ -12,7 +12,7 @@ three-fold macro-F1 cross-validation on the training partition only. Imputation,
 scaling, and SMOTE are refitted inside each CV fold; the final scaler and SMOTE
 are fitted only on training data. The held-out test data is never resampled.
 
-From the repository root, install `backend/requirements.txt`, then run:
+From the repository root, install `backend/requirements-train.txt`, then run:
 
 ```powershell
 python -m pip install -r backend\requirements.txt
@@ -29,6 +29,18 @@ training-only feature statistics, preprocessing settings, dependency versions,
 and SHA-256 hashes for the model artifacts. The report includes individual and
 ensemble accuracy, macro precision/recall/F1, classification reports, and
 confusion matrices.
+
+To regenerate a comparative evaluation of the saved artifacts on the exact same
+held-out split for each task, run:
+
+```powershell
+python -m backend.ml_engine.ensemble.benchmark_comparison --task all
+```
+
+This verifies the processed-data hash and saved test predictions, then writes
+overall and per-class metric tables, confusion-matrix CSVs, test predictions,
+misclassified edge cases, three 300-DPI figures per task, and the report section
+to `data/reports/model_comparison/`.
 
 Inference verifies the manifest, artifact hashes, dependency versions, model
 feature order, class mapping, and standalone scaler before predicting. Inputs
