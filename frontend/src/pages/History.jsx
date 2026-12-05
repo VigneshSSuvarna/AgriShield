@@ -1,6 +1,7 @@
-import { useEffect, useState } from 'react'
+﻿import { useEffect, useState } from 'react'
 import { getDiagnosisHistory } from '../services/api'
 import MarkdownReport from '../components/MarkdownReport'
+import ReportDownloads from '../components/ReportDownloads'
 
 const ALLOWED_CROPS = ['tomato', 'potato', 'corn', 'maize']
 
@@ -130,7 +131,7 @@ function History({ setPage }) {
                     <td className="px-4 py-3 font-mono text-xs text-ink-muted">
                       {row.created_at
                         ? new Date(row.created_at).toLocaleString()
-                        : '—'}
+                        : 'â€”'}
                     </td>
                     <td className="px-4 py-3">
                       <button
@@ -140,6 +141,12 @@ function History({ setPage }) {
                       >
                         {row.id === selectedId ? 'Viewing' : 'View Report'}
                       </button>
+                      {row.markdown_report && (
+                        <ReportDownloads
+                          markdown={row.markdown_report}
+                          isDemo={false}
+                        />
+                      )}
                     </td>
                   </tr>
                 ))}
