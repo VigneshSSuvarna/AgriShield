@@ -1,8 +1,29 @@
-
 from typing import Any, Dict, List, Optional, Tuple
 
 import numpy as np
 import pandas as pd
+
+ALLOWED_THREE_CROP_TOKENS = ("tomato", "potato", "corn", "maize")
+
+
+def _filter_three_crop_probabilities(
+    probabilities: Dict[str, float],
+) -> Dict[str, float]:
+    filtered = {
+        label: prob
+        for label, prob in probabilities.items()
+        if any(token in label.lower() for token in ALLOWED_THREE_CROP_TOKENS)
+    }
+    if not filtered:
+        return probabilities
+
+    total = sum(filtered.values())
+    if total > 0:
+        return {
+            label: round(prob / total, 4)
+            for label, prob in filtered.items()
+        }
+    return filtered
 
 
 def predict_sensor_diagnosis(
@@ -37,9 +58,9 @@ def predict_sensor_diagnosis(
     # Avoid double scaling when preprocessing
     # is already included in the trained pipeline.
     has_preprocessor = (
-    isinstance(getattr(model, "named_steps", None), dict)
-    and "preprocessor" in model.named_steps
-)
+        isinstance(getattr(model, "named_steps", None), dict)
+        and "preprocessor" in model.named_steps
+    )
 
     if scaler is not None and not has_preprocessor:
         X = scaler.transform(X)
@@ -77,9 +98,10 @@ def predict_sensor_diagnosis(
             for label, prob in zip(labels, raw_probs)
         }
 
-        best_idx = int(np.argmax(raw_probs))
+        scoped_probs = _filter_three_crop_probabilities(probabilities)
+        best_label = max(scoped_probs, key=lambda k: scoped_probs[k])
 
-        return labels[best_idx], probabilities
+        return best_label, scoped_probs
 
     raw_pred = model.predict(X)
 
