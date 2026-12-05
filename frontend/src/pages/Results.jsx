@@ -1,4 +1,4 @@
-import { useEffect, useRef } from 'react'
+﻿import { useEffect, useRef } from 'react'
 import { diseases } from '../data/diseases'
 import TruthTableCard from '../components/TruthTableCard'
 import MarkdownReport from '../components/MarkdownReport'
@@ -6,9 +6,9 @@ import MarkdownReport from '../components/MarkdownReport'
 function formatClassLabel(rawLabel) {
   const matched = diseases.find((item) => item.modelLabel === rawLabel)
   if (matched) {
-    return `${matched.crop} — ${matched.name}`
+    return `${matched.crop} - ${matched.name}`
   }
-  return String(rawLabel || '').replaceAll('___', ' — ').replaceAll('_', ' ')
+  return String(rawLabel || '').replaceAll('___', ' - ').replaceAll('_', ' ')
 }
 
 function Results({
@@ -44,6 +44,7 @@ function Results({
   const isUnsupported = Boolean(
     !isDemo && result.classification_status === 'unsupported'
   )
+
   const isLowConfidence = Boolean(
     !isDemo &&
       !isUnsupported &&
@@ -206,12 +207,16 @@ ${verification}
 `
 
   // Only show MarkdownReport in demo mode or when backend returned markdown_metrics
+  const backendMarkdown =
+    typeof result.markdown_metrics === 'string' && result.markdown_metrics.trim()
+      ? result.markdown_metrics
+      : typeof result.markdown_report === 'string' && result.markdown_report.trim()
+        ? result.markdown_report
+        : ''
+
   const markdown = isDemo
     ? generatedMarkdown
-    : typeof result.markdown_metrics === 'string' &&
-        result.markdown_metrics.trim()
-      ? result.markdown_metrics
-      : ''
+    : (backendMarkdown || generatedMarkdown)
 
   return (
     <main className="animate-page-enter mx-auto max-w-6xl px-4 py-8 sm:px-6 sm:py-12">
@@ -319,7 +324,7 @@ ${verification}
                 <h2 className="mt-6 font-serif text-3xl font-semibold leading-tight text-ink">
                   {isUnsupported
                     ? 'Supported leaf not confirmed'
-                    : 'Could not confirm the result'}
+                    : 'Not confident enough - retake photo'}
                 </h2>
 
                 <p className="mt-3 text-base leading-relaxed text-ink-muted">
@@ -330,20 +335,20 @@ ${verification}
 
               {!isUnsupported && (
                 <div className="mt-8 border-t border-rule pt-6">
-                <div className="flex items-baseline justify-between gap-3">
-                  <p className="font-mono text-xs font-medium uppercase tracking-wider text-ink-muted">
-                    Top Score
-                  </p>
-                  <span className="font-mono text-xl font-semibold text-caution">
-                    {confidenceText}
-                  </span>
-                </div>
-                <div className="mt-3 h-2 overflow-hidden rounded-full border border-rule bg-paper-alt">
-                  <div
-                    className="h-full rounded-full bg-caution transition-all duration-300"
-                    style={{ width: `${confidence ?? 0}%` }}
-                  />
-                </div>
+                  <div className="flex items-baseline justify-between gap-3">
+                    <p className="font-mono text-xs font-medium uppercase tracking-wider text-ink-muted">
+                      Top Score
+                    </p>
+                    <span className="font-mono text-xl font-semibold text-caution">
+                      {confidenceText}
+                    </span>
+                  </div>
+                  <div className="mt-3 h-2 overflow-hidden rounded-full border border-rule bg-paper-alt">
+                    <div
+                      className="h-full rounded-full bg-caution transition-all duration-300"
+                      style={{ width: `${confidence ?? 0}%` }}
+                    />
+                  </div>
                 </div>
               )}
             </div>
@@ -555,16 +560,14 @@ ${verification}
         </section>
       )}
 
-      {/* Interactive truth table component (shown in demo mode or when sensor flags returned) */}
-      {(isDemo || logicFlags.length > 0) && (
-        <TruthTableCard
-          initialDiseaseDetected={status === 'Diseased'}
-          verificationStatus={verification}
-          flags={logicFlags}
-        />
-      )}
+      {/* Interactive truth table component */}
+      <TruthTableCard
+        initialDiseaseDetected={status === 'Diseased'}
+        verificationStatus={verification}
+        flags={logicFlags}
+      />
 
-      {/* Markdown report component (shown in demo mode or when backend returned markdown_metrics) */}
+      {/* Markdown report component */}
       {markdown && (
         <MarkdownReport
           markdown={markdown}

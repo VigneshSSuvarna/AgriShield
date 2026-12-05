@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react'
-import { getDiagnosisHistory } from '../services/api'
+import { getDiagnosisHistory, deleteDiagnosisHistoryItem, clearDiagnosisHistory } from '../services/api'
 import MarkdownReport from '../components/MarkdownReport'
+import ReportDownloads from '../components/ReportDownloads'
 
 const ALLOWED_CROPS = ['tomato', 'potato', 'corn', 'maize']
 
@@ -14,6 +15,9 @@ function History({ setPage }) {
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
   const [selectedId, setSelectedId] = useState(null)
+  const [deletingId, setDeletingId] = useState(null)
+  const [clearingHistory, setClearingHistory] = useState(false)
+  const [deleteError, setDeleteError] = useState('')
 
   useEffect(() => {
     const controller = new AbortController()
@@ -49,6 +53,52 @@ function History({ setPage }) {
     return () => controller.abort()
   }, [])
 
+  async function handleDeleteItem(row) {
+    if (deletingId !== null || clearingHistory) return
+    if (!window.confirm(`Permanently delete diagnosis #${row.id} (${row.prediction})? This cannot be undone.`)) return
+
+    // Prompt at deletion time only: the secret is never bundled in JavaScript or saved in browser storage.
+    const adminKey = window.prompt('Enter the History admin key configured on Render:')
+    if (!adminKey) return
+
+    setDeleteError('')
+    setDeletingId(row.id)
+    try {
+      await deleteDiagnosisHistoryItem(row.id, adminKey)
+      const remaining = items.filter((item) => item.id !== row.id)
+      setItems(remaining)
+      if (selectedId === row.id) setSelectedId(remaining[0]?.id ?? null)
+    } catch (err) {
+      setDeleteError(err?.response?.status === 403
+        ? 'Incorrect History admin key.'
+        : err?.response?.data?.detail || err.message || 'Unable to delete diagnosis.')
+    } finally {
+      setDeletingId(null)
+    }
+  }
+
+  async function handleClearHistory() {
+    if (deletingId !== null || clearingHistory || items.length === 0) return
+    if (!window.confirm('Permanently delete ALL diagnosis records in the shared database (including records not visible in this filtered list)? This cannot be undone.')) return
+
+    const adminKey = window.prompt('Enter the History admin key configured on Render:')
+    if (!adminKey) return
+
+    setDeleteError('')
+    setClearingHistory(true)
+    try {
+      await clearDiagnosisHistory(adminKey)
+      setItems([])
+      setSelectedId(null)
+    } catch (err) {
+      setDeleteError(err?.response?.status === 403
+        ? 'Incorrect History admin key.'
+        : err?.response?.data?.detail || err.message || 'Unable to clear history.')
+    } finally {
+      setClearingHistory(false)
+    }
+  }
+
   const activeItem = items.find((item) => item.id === selectedId) || null
 
   return (
@@ -65,6 +115,20 @@ function History({ setPage }) {
         </p>
       </div>
 
+      {!loading && !error && items.length > 0 && (
+        <div className="mt-4 flex items-center justify-between gap-3">
+          <p className="text-sm text-ink-muted">{items.length} displayed diagnosis records</p>
+          <button
+            type="button"
+            onClick={handleClearHistory}
+            disabled={clearingHistory || deletingId !== null}
+            className="rounded border border-disease/40 bg-disease-soft px-4 py-2 text-sm font-semibold text-disease hover:opacity-80 disabled:cursor-not-allowed disabled:opacity-50"
+          >
+            {clearingHistory ? 'Clearing...' : 'Clear History'}
+          </button>
+        </div>
+      )}
+
       {loading && (
         <p className="mt-8 font-mono text-xs uppercase tracking-wider text-ink-muted">
           Loading saved diagnoses...
@@ -77,6 +141,12 @@ function History({ setPage }) {
           className="mt-8 rounded border border-disease/30 border-l-4 border-l-disease bg-disease-soft px-4 py-3 text-sm font-medium text-disease"
         >
           {error}
+        </div>
+      )}
+
+      {deleteError && (
+        <div role="alert" className="mt-4 rounded border border-disease/30 bg-disease-soft px-4 py-3 text-sm text-disease">
+          {deleteError}
         </div>
       )}
 
@@ -113,6 +183,9 @@ function History({ setPage }) {
                   <th className="px-4 py-3 font-mono text-xs font-semibold uppercase tracking-wider text-ink">
                     Report
                   </th>
+                  <th className="px-4 py-3 font-mono text-xs font-semibold uppercase tracking-wider text-ink">
+                    Actions
+                  </th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-rule">
@@ -130,7 +203,7 @@ function History({ setPage }) {
                     <td className="px-4 py-3 font-mono text-xs text-ink-muted">
                       {row.created_at
                         ? new Date(row.created_at).toLocaleString()
-                        : '—'}
+                        : 'â€”'}
                     </td>
                     <td className="px-4 py-3">
                       <button
@@ -139,6 +212,22 @@ function History({ setPage }) {
                         className="rounded border border-rule-strong bg-paper px-3 py-1 font-mono text-xs font-medium text-ink hover:bg-paper-alt"
                       >
                         {row.id === selectedId ? 'Viewing' : 'View Report'}
+                      </button>
+                      {row.markdown_report && (
+                        <ReportDownloads
+                          markdown={row.markdown_report}
+                          isDemo={false}
+                        />
+                      )}
+                    </td>
+                    <td className="px-4 py-3">
+                      <button
+                        type="button"
+                        onClick={() => handleDeleteItem(row)}
+                        disabled={deletingId !== null || clearingHistory}
+                        className="rounded border border-disease/40 bg-disease-soft px-3 py-1.5 text-xs font-semibold text-disease hover:opacity-80 disabled:cursor-not-allowed disabled:opacity-50"
+                      >
+                        {deletingId === row.id ? 'Deleting...' : 'Delete'}
                       </button>
                     </td>
                   </tr>

@@ -239,3 +239,21 @@ export async function predictSensorDiagnosis(sensorPayload, { signal } = {}) {
     )
   }
 }
+
+
+// Protected server-side History deletion. Key is entered on demand; never store it in Vite env.
+export async function deleteDiagnosisHistoryItem(id, adminKey) {
+  const response = await axios.delete(`${API_BASE_URL}/history/${encodeURIComponent(id)}`, {
+    headers: { 'X-History-Admin-Key': adminKey },
+    timeout: REQUEST_TIMEOUT_MS,
+  })
+  return response.data
+}
+
+export async function clearDiagnosisHistory(adminKey) {
+  const response = await axios.delete(`${API_BASE_URL}/history`, {
+    headers: { 'X-History-Admin-Key': adminKey },
+    timeout: REQUEST_TIMEOUT_MS,
+  })
+  return response.data
+}
