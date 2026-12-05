@@ -1,5 +1,6 @@
-import ReactMarkdown from 'react-markdown'
+﻿import ReactMarkdown from 'react-markdown'
 import remarkGfm from 'remark-gfm'
+import ReportDownloads from './ReportDownloads'
 
 function MarkdownReport({
   markdown = '',
@@ -43,6 +44,8 @@ function MarkdownReport({
           No AI prediction has been performed on the uploaded photograph.
         </div>
       )}
+
+      <ReportDownloads markdown={markdown} isDemo={isDemo} />
 
       <div className="mt-6 overflow-x-auto text-ink">
 
@@ -140,3 +143,4 @@ function MarkdownReport({
 }
 
 export default MarkdownReport
+
