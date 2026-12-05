@@ -33,11 +33,16 @@ load_dotenv(BACKEND_DIR / ".env", override=True)
 _CLIENT: Optional[OpenAI] = None
 
 
-def _resolve_provider_config() -> Tuple[str, str, str]:
-    """Resolves API key, base URL, and model for Groq or OpenRouter."""
-    api_key = (
+def _get_api_key() -> str:
+    """Returns configured LLM API key without raising if unset."""
+    return (
         os.getenv("LLM_API_KEY") or os.getenv("OPENROUTER_API_KEY") or ""
     ).strip()
+
+
+def _resolve_provider_config() -> Tuple[str, str, str]:
+    """Resolves API key, base URL, and model for Groq or OpenRouter."""
+    api_key = _get_api_key()
     if not api_key:
         raise ValueError("Missing LLM_API_KEY or OPENROUTER_API_KEY in backend/.env")
 
@@ -115,6 +120,13 @@ def _fallback_shap_bullets(
 def format_diagnosis_markdown(contract_data: Dict[str, Any]) -> Tuple[str, float]:
     """Converts a diagnosis contract dict into strict Markdown with automatic fallback."""
     start_time = time.perf_counter()
+    if not _get_api_key():
+        raw_bullets = _fallback_shap_bullets(contract_data)
+        full_markdown = assemble_markdown_report(contract_data, raw_bullets)
+        latency = time.perf_counter() - start_time
+        logger.info("Formatted diagnosis via deterministic-fallback (no-api-key) in %.3fs", latency)
+        return full_markdown, latency
+
     try:
         client = get_llm_client()
         _, _, model = _resolve_provider_config()

@@ -200,3 +200,49 @@ flowchart LR
     API -->|224x224 Normalized Tensor| CNN[MobileNetV2 Leaf Model]
     CNN --> DB
     CNN --> UI
+
+    # AgriShield — Crop Health & Pest Expert System
+
+AgriShield combines tabular sensor ensemble diagnosis, leaf disease image classification (ONNX Runtime), SHAP feature attribution, Boolean agronomic truth-table validation, LLM-formatted Markdown reports with deterministic fallback, and persistent diagnostic history logging in PostgreSQL.
+
+- **Frontend:** `https://agri-shield-black.vercel.app`
+- **Backend API:** `https://agrishield-ifci.onrender.com`
+
+---
+
+## System Architecture & Data Flow
+
+```text
++-----------------------------------+
+|      Frontend (React + Vite)      |
+|  [https://agri-shield-black.vercel.app](https://agri-shield-black.vercel.app)
++-----------------+-----------------+
+                  |
+       +----------+----------+
+       |                     |
+       v                     v
+POST /diagnose       POST /diagnose-image     GET /history & GET /health
+       |                     |                     |
+       +----------+----------+---------------------+
+                  |
+                  v
++-------------------------------------------------------------------+
+|                  FastAPI Backend (backend/main.py)                |
+|  - Lifespan loads sensor model/scaler & initializes DB            |
+|  - Lazy-loads SHAP & best_agri_finetuned.onnx (onnxruntime CPU)  |
++----+--------------------+--------------------+--------------------+
+     |                    |                    |
+     v                    v                    v
+[Sensor Pipeline]   [Image Pipeline]     [LLM & Fallback]
+- predict.py        - JPG/PNG check      - prompt_templates.py
+- shap_explainer    - (1,224,224,3)      - llm_client.py
+- truth_table.py      norm [-1, 1]       - Deterministic Markdown
+                    - ONNX inference       fallback (<0.5s)
+     |                    |                    |
+     +--------------------+--------------------+
+                          |
+                          v
+           +------------------------------+
+           | Aiven PostgreSQL (db.py)     |
+           | diagnosis_logs table         |
+           +------------------------------+
