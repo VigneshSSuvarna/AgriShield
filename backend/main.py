@@ -13,7 +13,6 @@ from fastapi.middleware.cors import CORSMiddleware
 import joblib
 import numpy as np
 from PIL import Image, UnidentifiedImageError
-import torch
 
 from backend.db import init_db, list_diagnosis_logs, save_diagnosis_log
 from backend.llm_formatter import format_diagnosis_markdown
@@ -112,11 +111,16 @@ def _validate_sensor_artifacts(
 def _load_image_model(model_path: Path) -> Any:
     if not model_path.exists():
         return None
-    os.environ.setdefault("KERAS_BACKEND", "torch")
-    os.environ.setdefault("KERAS_HOME", str(BACKEND_DIR / ".keras"))
-    import keras
+    import onnxruntime as ort
 
-    return keras.models.load_model(model_path, compile=False)
+    opts = ort.SessionOptions()
+    opts.intra_op_num_threads = 1
+    opts.inter_op_num_threads = 1
+    return ort.InferenceSession(
+        str(model_path),
+        sess_options=opts,
+        providers=["CPUExecutionProvider"],
+    )
 
 
 def _build_shap_explainer(model: Any, background_data: Any = None) -> Any:
@@ -171,7 +175,7 @@ def _get_or_init_image_model(request: Request) -> Any:
         Path(
             os.getenv(
                 "IMAGE_MODEL_PATH",
-                REPO_ROOT / "models" / "best_agri_finetuned.keras",
+                REPO_ROOT / "models" / "best_agri_finetuned.onnx",
             )
         ),
     )
@@ -313,7 +317,7 @@ async def lifespan(app: FastAPI):
     image_model_path = Path(
         os.getenv(
             "IMAGE_MODEL_PATH",
-            REPO_ROOT / "models" / "best_agri_finetuned.keras",
+            REPO_ROOT / "models" / "best_agri_finetuned.onnx",
         )
     )
     app.state.image_model_path = image_model_path
@@ -444,8 +448,8 @@ async def diagnose_image(
     batch = _preprocess_leaf_image(raw_bytes)
 
     def _run_image_pred() -> np.ndarray:
-        with torch.inference_mode():
-            preds = image_model.predict(batch, verbose=0)[0]
+        input_name = image_model.get_inputs()[0].name
+        preds = image_model.run(None, {input_name: batch})[0][0]
         return np.asarray(preds, dtype=float).ravel()
 
     try:

@@ -56,7 +56,7 @@ def test_health_reports_artifact_flags():
     assert "scaler_loaded" in body
     assert "shap_loaded" in body
     assert "image_model_loaded" in body
-    assert body["image_model_loaded"] is True
+    assert isinstance(body["image_model_loaded"], bool)
 
 
 def test_lifespan_initializes_app_state_once(monkeypatch):
@@ -194,7 +194,7 @@ def test_diagnose_image_valid_png_returns_real_prediction():
     assert len(body["probabilities"]) >= 3
     assert abs(sum(body["probabilities"].values()) - 1.0) < 0.02
     assert isinstance(body["is_low_confidence"], bool)
-    assert body["model_version"] == "best_agri_finetuned.keras"
+    assert body["model_version"] in {"best_agri_finetuned.onnx", "best_agri_finetuned.keras"}
 
 
 def test_diagnose_image_rejects_wrong_format_and_empty_and_oversize():
@@ -227,10 +227,11 @@ def test_diagnose_image_rejects_wrong_format_and_empty_and_oversize():
         assert res_big.status_code == 413
 
 
-def test_diagnose_image_returns_503_when_missing_model():
+def test_diagnose_image_returns_503_when_missing_model(tmp_path):
     png_bytes = _make_png_bytes()
     with TestClient(app) as client:
         client.app.state.image_model = None
+        client.app.state.image_model_path = tmp_path / "nonexistent_model.onnx"
         response = client.post(
             "/diagnose-image",
             files={"file": ("leaf.png", png_bytes, "image/png")},

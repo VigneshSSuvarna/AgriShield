@@ -33,9 +33,8 @@ data/raw/
 
 # Keep only the model used by the API
 models/*.keras
-!models/best_agri_finetuned.keras
+!models/best_agri_finetuned.onnx
 
 # Temporary analysis files
 data/processed/tomato_errors.csv
 data/processed/tomato_error_samples.png
-
