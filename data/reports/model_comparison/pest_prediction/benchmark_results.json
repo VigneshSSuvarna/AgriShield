@@ -1,0 +1,1049 @@
+{
+  "task": "pest_prediction",
+  "source": "Kaggle rice pest and diseases",
+  "dataset_sha256": "0f8e060038f465a12936b95403d325603580cadc2129748bf40c1c0e02053f78",
+  "random_state": 42,
+  "test_size": 0.2,
+  "train_rows": 15523,
+  "test_rows": 3881,
+  "feature_order": [
+    "temperature_c",
+    "humidity_pct",
+    "rainfall_mm",
+    "pest_value",
+    "wind_speed_kmph",
+    "sunshine_hours",
+    "evaporation_mm",
+    "observation_year",
+    "standard_week"
+  ],
+  "class_labels": [
+    "Brownplanthopper",
+    "Caseworm",
+    "Gallmidge",
+    "Greenleafhopper",
+    "LeafBlast",
+    "LeafFolder",
+    "Miridbug",
+    "NeckBlast",
+    "Whitebackedplanthopper",
+    "Yellowstemborer",
+    "ZigZagleafhopper"
+  ],
+  "class_support": {
+    "Brownplanthopper": 392,
+    "Caseworm": 187,
+    "Gallmidge": 603,
+    "Greenleafhopper": 457,
+    "LeafBlast": 418,
+    "LeafFolder": 343,
+    "Miridbug": 229,
+    "NeckBlast": 41,
+    "Whitebackedplanthopper": 250,
+    "Yellowstemborer": 867,
+    "ZigZagleafhopper": 94
+  },
+  "models": {
+    "random_forest": {
+      "metrics": {
+        "accuracy": 0.34166451945374904,
+        "precision_macro": 0.3011512811124087,
+        "recall_macro": 0.3883069287893884,
+        "f1_macro": 0.30328455668687293,
+        "precision_weighted": 0.39368166142788946,
+        "recall_weighted": 0.34166451945374904,
+        "f1_weighted": 0.34409575297304207,
+        "roc_auc_ovr_macro": 0.8396998993127608,
+        "roc_auc_ovr_weighted": 0.8103222490397608,
+        "roc_auc_micro": 0.849452492241983
+      },
+      "per_class_metrics": [
+        {
+          "class": "Brownplanthopper",
+          "support": 392,
+          "precision": 0.22397476340694006,
+          "recall": 0.18112244897959184,
+          "f1_score": 0.2002820874471086,
+          "roc_auc_ovr": 0.754773749568615
+        },
+        {
+          "class": "Caseworm",
+          "support": 187,
+          "precision": 0.19405940594059407,
+          "recall": 0.5240641711229946,
+          "f1_score": 0.2832369942196532,
+          "roc_auc_ovr": 0.8829015979084451
+        },
+        {
+          "class": "Gallmidge",
+          "support": 603,
+          "precision": 0.5212464589235127,
+          "recall": 0.30514096185737977,
+          "f1_score": 0.38493723849372385,
+          "roc_auc_ovr": 0.7910710834681585
+        },
+        {
+          "class": "Greenleafhopper",
+          "support": 457,
+          "precision": 0.16842105263157894,
+          "recall": 0.0700218818380744,
+          "f1_score": 0.09891808346213292,
+          "roc_auc_ovr": 0.7006361326407493
+        },
+        {
+          "class": "LeafBlast",
+          "support": 418,
+          "precision": 0.5758157389635317,
+          "recall": 0.7177033492822966,
+          "f1_score": 0.6389776357827476,
+          "roc_auc_ovr": 0.9583391478196712
+        },
+        {
+          "class": "LeafFolder",
+          "support": 343,
+          "precision": 0.22058823529411764,
+          "recall": 0.21865889212827988,
+          "f1_score": 0.21961932650073207,
+          "roc_auc_ovr": 0.7962261461153952
+        },
+        {
+          "class": "Miridbug",
+          "support": 229,
+          "precision": 0.22456140350877193,
+          "recall": 0.2794759825327511,
+          "f1_score": 0.2490272373540856,
+          "roc_auc_ovr": 0.8417120247564294
+        },
+        {
+          "class": "NeckBlast",
+          "support": 41,
+          "precision": 0.21705426356589147,
+          "recall": 0.6829268292682927,
+          "f1_score": 0.32941176470588235,
+          "roc_auc_ovr": 0.9774390243902439
+        },
+        {
+          "class": "Whitebackedplanthopper",
+          "support": 250,
+          "precision": 0.10191082802547771,
+          "recall": 0.128,
+          "f1_score": 0.11347517730496454,
+          "roc_auc_ovr": 0.7971655191407326
+        },
+        {
+          "class": "Yellowstemborer",
+          "support": 867,
+          "precision": 0.6844036697247706,
+          "recall": 0.4302191464821223,
+          "f1_score": 0.5283286118980169,
+          "roc_auc_ovr": 0.7990240086822815
+        },
+        {
+          "class": "ZigZagleafhopper",
+          "support": 94,
+          "precision": 0.1806282722513089,
+          "recall": 0.7340425531914894,
+          "f1_score": 0.28991596638655465,
+          "roc_auc_ovr": 0.9374104579496485
+        }
+      ],
+      "confusion_matrix": [
+        [
+          71,
+          36,
+          28,
+          46,
+          40,
+          18,
+          29,
+          6,
+          38,
+          22,
+          58
+        ],
+        [
+          11,
+          98,
+          11,
+          2,
+          0,
+          22,
+          8,
+          1,
+          17,
+          5,
+          12
+        ],
+        [
+          22,
+          80,
+          184,
+          27,
+          61,
+          59,
+          35,
+          19,
+          43,
+          51,
+          22
+        ],
+        [
+          71,
+          51,
+          28,
+          32,
+          30,
+          26,
+          43,
+          12,
+          62,
+          41,
+          61
+        ],
+        [
+          7,
+          4,
+          19,
+          3,
+          300,
+          3,
+          0,
+          55,
+          0,
+          27,
+          0
+        ],
+        [
+          19,
+          99,
+          28,
+          12,
+          0,
+          75,
+          25,
+          3,
+          48,
+          11,
+          23
+        ],
+        [
+          21,
+          45,
+          7,
+          10,
+          1,
+          18,
+          64,
+          0,
+          23,
+          10,
+          30
+        ],
+        [
+          0,
+          0,
+          2,
+          0,
+          9,
+          0,
+          0,
+          28,
+          0,
+          2,
+          0
+        ],
+        [
+          31,
+          41,
+          11,
+          24,
+          0,
+          43,
+          28,
+          2,
+          32,
+          2,
+          36
+        ],
+        [
+          58,
+          45,
+          35,
+          32,
+          80,
+          73,
+          50,
+          3,
+          47,
+          373,
+          71
+        ],
+        [
+          6,
+          6,
+          0,
+          2,
+          0,
+          3,
+          3,
+          0,
+          4,
+          1,
+          69
+        ]
+      ]
+    },
+    "xgboost": {
+      "metrics": {
+        "accuracy": 0.3576397835609379,
+        "precision_macro": 0.32372752248947095,
+        "recall_macro": 0.4115733478632371,
+        "f1_macro": 0.3248154657211399,
+        "precision_weighted": 0.40990122129384077,
+        "recall_weighted": 0.3576397835609379,
+        "f1_weighted": 0.36069899634608293,
+        "roc_auc_ovr_macro": 0.8414987042967536,
+        "roc_auc_ovr_weighted": 0.8117331820397325,
+        "roc_auc_micro": 0.8535079528096932
+      },
+      "per_class_metrics": [
+        {
+          "class": "Brownplanthopper",
+          "support": 392,
+          "precision": 0.24475524475524477,
+          "recall": 0.17857142857142858,
+          "f1_score": 0.20648967551622419,
+          "roc_auc_ovr": 0.7695962090769239
+        },
+        {
+          "class": "Caseworm",
+          "support": 187,
+          "precision": 0.201171875,
+          "recall": 0.5508021390374331,
+          "f1_score": 0.2947067238912732,
+          "roc_auc_ovr": 0.8876802677560663
+        },
+        {
+          "class": "Gallmidge",
+          "support": 603,
+          "precision": 0.5561797752808989,
+          "recall": 0.3283582089552239,
+          "f1_score": 0.4129301355578728,
+          "roc_auc_ovr": 0.7852139040409098
+        },
+        {
+          "class": "Greenleafhopper",
+          "support": 457,
+          "precision": 0.2814070351758794,
+          "recall": 0.12253829321663019,
+          "f1_score": 0.17073170731707318,
+          "roc_auc_ovr": 0.7281290261559541
+        },
+        {
+          "class": "LeafBlast",
+          "support": 418,
+          "precision": 0.5988142292490118,
+          "recall": 0.7248803827751196,
+          "f1_score": 0.6558441558441559,
+          "roc_auc_ovr": 0.9645124052353866
+        },
+        {
+          "class": "LeafFolder",
+          "support": 343,
+          "precision": 0.24522292993630573,
+          "recall": 0.22448979591836735,
+          "f1_score": 0.2343987823439878,
+          "roc_auc_ovr": 0.8166549103692193
+        },
+        {
+          "class": "Miridbug",
+          "support": 229,
+          "precision": 0.20833333333333334,
+          "recall": 0.24017467248908297,
+          "f1_score": 0.2231237322515213,
+          "roc_auc_ovr": 0.804641352229083
+        },
+        {
+          "class": "NeckBlast",
+          "support": 41,
+          "precision": 0.2698412698412698,
+          "recall": 0.8292682926829268,
+          "f1_score": 0.40718562874251496,
+          "roc_auc_ovr": 0.9792746443089431
+        },
+        {
+          "class": "Whitebackedplanthopper",
+          "support": 250,
+          "precision": 0.15126050420168066,
+          "recall": 0.216,
+          "f1_score": 0.17792421746293247,
+          "roc_auc_ovr": 0.804175158358579
+        },
+        {
+          "class": "Yellowstemborer",
+          "support": 867,
+          "precision": 0.6296296296296297,
+          "recall": 0.43137254901960786,
+          "f1_score": 0.5119780971937029,
+          "roc_auc_ovr": 0.7843761026015466
+        },
+        {
+          "class": "ZigZagleafhopper",
+          "support": 94,
+          "precision": 0.17438692098092642,
+          "recall": 0.6808510638297872,
+          "f1_score": 0.27765726681127983,
+          "roc_auc_ovr": 0.9322317671316767
+        }
+      ],
+      "confusion_matrix": [
+        [
+          70,
+          39,
+          26,
+          41,
+          33,
+          16,
+          25,
+          7,
+          41,
+          31,
+          63
+        ],
+        [
+          8,
+          103,
+          11,
+          3,
+          1,
+          17,
+          8,
+          1,
+          18,
+          7,
+          10
+        ],
+        [
+          29,
+          87,
+          198,
+          23,
+          55,
+          46,
+          23,
+          13,
+          49,
+          55,
+          25
+        ],
+        [
+          53,
+          40,
+          25,
+          56,
+          21,
+          31,
+          44,
+          11,
+          65,
+          54,
+          57
+        ],
+        [
+          9,
+          5,
+          16,
+          4,
+          303,
+          0,
+          0,
+          51,
+          0,
+          30,
+          0
+        ],
+        [
+          18,
+          107,
+          19,
+          6,
+          3,
+          77,
+          26,
+          2,
+          45,
+          20,
+          20
+        ],
+        [
+          13,
+          47,
+          6,
+          18,
+          2,
+          24,
+          55,
+          0,
+          21,
+          14,
+          29
+        ],
+        [
+          0,
+          0,
+          1,
+          0,
+          5,
+          0,
+          0,
+          34,
+          0,
+          1,
+          0
+        ],
+        [
+          22,
+          45,
+          12,
+          13,
+          0,
+          35,
+          27,
+          2,
+          54,
+          6,
+          34
+        ],
+        [
+          56,
+          34,
+          42,
+          32,
+          83,
+          66,
+          51,
+          5,
+          59,
+          374,
+          65
+        ],
+        [
+          8,
+          5,
+          0,
+          3,
+          0,
+          2,
+          5,
+          0,
+          5,
+          2,
+          64
+        ]
+      ]
+    },
+    "lightgbm": {
+      "metrics": {
+        "accuracy": 0.3702653955166194,
+        "precision_macro": 0.3491186541394191,
+        "recall_macro": 0.43721570123762243,
+        "f1_macro": 0.33790466779637224,
+        "precision_weighted": 0.44539739506115095,
+        "recall_weighted": 0.3702653955166194,
+        "f1_weighted": 0.3720235281594213,
+        "roc_auc_ovr_macro": 0.8435227698331663,
+        "roc_auc_ovr_weighted": 0.8151692821694196,
+        "roc_auc_micro": 0.8531034623783399
+      },
+      "per_class_metrics": [
+        {
+          "class": "Brownplanthopper",
+          "support": 392,
+          "precision": 0.32217573221757323,
+          "recall": 0.19642857142857142,
+          "f1_score": 0.24405705229793978,
+          "roc_auc_ovr": 0.7770646521721328
+        },
+        {
+          "class": "Caseworm",
+          "support": 187,
+          "precision": 0.20714285714285716,
+          "recall": 0.6203208556149733,
+          "f1_score": 0.31057563587684067,
+          "roc_auc_ovr": 0.8903591312983332
+        },
+        {
+          "class": "Gallmidge",
+          "support": 603,
+          "precision": 0.5691056910569106,
+          "recall": 0.3482587064676617,
+          "f1_score": 0.43209876543209874,
+          "roc_auc_ovr": 0.7956462855541289
+        },
+        {
+          "class": "Greenleafhopper",
+          "support": 457,
+          "precision": 0.3798449612403101,
+          "recall": 0.10722100656455143,
+          "f1_score": 0.16723549488054607,
+          "roc_auc_ovr": 0.7472388878095666
+        },
+        {
+          "class": "LeafBlast",
+          "support": 418,
+          "precision": 0.6,
+          "recall": 0.7535885167464115,
+          "f1_score": 0.6680805938494168,
+          "roc_auc_ovr": 0.9611794956111567
+        },
+        {
+          "class": "LeafFolder",
+          "support": 343,
+          "precision": 0.26436781609195403,
+          "recall": 0.26822157434402333,
+          "f1_score": 0.2662807525325615,
+          "roc_auc_ovr": 0.8201484260020733
+        },
+        {
+          "class": "Miridbug",
+          "support": 229,
+          "precision": 0.2476780185758514,
+          "recall": 0.34934497816593885,
+          "f1_score": 0.2898550724637681,
+          "roc_auc_ovr": 0.8231871511452719
+        },
+        {
+          "class": "NeckBlast",
+          "support": 41,
+          "precision": 0.23357664233576642,
+          "recall": 0.7804878048780488,
+          "f1_score": 0.3595505617977528,
+          "roc_auc_ovr": 0.9605500508130083
+        },
+        {
+          "class": "Whitebackedplanthopper",
+          "support": 250,
+          "precision": 0.16066481994459833,
+          "recall": 0.232,
+          "f1_score": 0.18985270049099837,
+          "roc_auc_ovr": 0.7947645276783255
+        },
+        {
+          "class": "Yellowstemborer",
+          "support": 867,
+          "precision": 0.6706586826347305,
+          "recall": 0.3875432525951557,
+          "f1_score": 0.49122807017543857,
+          "roc_auc_ovr": 0.7775234220312895
+        },
+        {
+          "class": "ZigZagleafhopper",
+          "support": 94,
+          "precision": 0.18508997429305912,
+          "recall": 0.7659574468085106,
+          "f1_score": 0.2981366459627329,
+          "roc_auc_ovr": 0.9310884380495423
+        }
+      ],
+      "confusion_matrix": [
+        [
+          77,
+          46,
+          28,
+          29,
+          35,
+          16,
+          35,
+          7,
+          41,
+          15,
+          63
+        ],
+        [
+          5,
+          116,
+          8,
+          2,
+          1,
+          14,
+          7,
+          1,
+          16,
+          5,
+          12
+        ],
+        [
+          15,
+          90,
+          210,
+          13,
+          56,
+          51,
+          27,
+          14,
+          47,
+          59,
+          21
+        ],
+        [
+          43,
+          50,
+          24,
+          49,
+          25,
+          32,
+          47,
+          14,
+          66,
+          47,
+          60
+        ],
+        [
+          3,
+          4,
+          18,
+          1,
+          315,
+          1,
+          0,
+          52,
+          1,
+          23,
+          0
+        ],
+        [
+          7,
+          107,
+          26,
+          4,
+          3,
+          92,
+          30,
+          2,
+          42,
+          5,
+          25
+        ],
+        [
+          16,
+          44,
+          4,
+          6,
+          2,
+          22,
+          80,
+          0,
+          17,
+          7,
+          31
+        ],
+        [
+          0,
+          0,
+          1,
+          0,
+          5,
+          1,
+          0,
+          32,
+          0,
+          2,
+          0
+        ],
+        [
+          15,
+          50,
+          10,
+          5,
+          1,
+          38,
+          32,
+          3,
+          58,
+          2,
+          36
+        ],
+        [
+          54,
+          48,
+          40,
+          18,
+          82,
+          78,
+          62,
+          12,
+          68,
+          336,
+          69
+        ],
+        [
+          4,
+          5,
+          0,
+          2,
+          0,
+          3,
+          3,
+          0,
+          5,
+          0,
+          72
+        ]
+      ]
+    },
+    "soft_voting_ensemble": {
+      "metrics": {
+        "accuracy": 0.3576397835609379,
+        "precision_macro": 0.3251889528478953,
+        "recall_macro": 0.41657979657748107,
+        "f1_macro": 0.3219597300409182,
+        "precision_weighted": 0.4193299487084033,
+        "recall_weighted": 0.3576397835609379,
+        "f1_weighted": 0.36015403459793205,
+        "roc_auc_ovr_macro": 0.8470565436092478,
+        "roc_auc_ovr_weighted": 0.8182908032615407,
+        "roc_auc_micro": 0.856593081165445
+      },
+      "per_class_metrics": [
+        {
+          "class": "Brownplanthopper",
+          "support": 392,
+          "precision": 0.26436781609195403,
+          "recall": 0.1760204081632653,
+          "f1_score": 0.2113323124042879,
+          "roc_auc_ovr": 0.7736088201402659
+        },
+        {
+          "class": "Caseworm",
+          "support": 187,
+          "precision": 0.20146520146520147,
+          "recall": 0.5882352941176471,
+          "f1_score": 0.30013642564802184,
+          "roc_auc_ovr": 0.8896360335737387
+        },
+        {
+          "class": "Gallmidge",
+          "support": 603,
+          "precision": 0.53954802259887,
+          "recall": 0.3167495854063018,
+          "f1_score": 0.3991640543364681,
+          "roc_auc_ovr": 0.7965240403635676
+        },
+        {
+          "class": "Greenleafhopper",
+          "support": 457,
+          "precision": 0.27976190476190477,
+          "recall": 0.10284463894967177,
+          "f1_score": 0.1504,
+          "roc_auc_ovr": 0.729937600973435
+        },
+        {
+          "class": "LeafBlast",
+          "support": 418,
+          "precision": 0.5908221797323135,
+          "recall": 0.7392344497607656,
+          "f1_score": 0.6567481402763018,
+          "roc_auc_ovr": 0.9629877432930762
+        },
+        {
+          "class": "LeafFolder",
+          "support": 343,
+          "precision": 0.25757575757575757,
+          "recall": 0.2478134110787172,
+          "f1_score": 0.2526002971768202,
+          "roc_auc_ovr": 0.8138218624282467
+        },
+        {
+          "class": "Miridbug",
+          "support": 229,
+          "precision": 0.21201413427561838,
+          "recall": 0.26200873362445415,
+          "f1_score": 0.234375,
+          "roc_auc_ovr": 0.833989391468215
+        },
+        {
+          "class": "NeckBlast",
+          "support": 41,
+          "precision": 0.2462686567164179,
+          "recall": 0.8048780487804879,
+          "f1_score": 0.37714285714285717,
+          "roc_auc_ovr": 0.9794905995934959
+        },
+        {
+          "class": "Whitebackedplanthopper",
+          "support": 250,
+          "precision": 0.12285714285714286,
+          "recall": 0.172,
+          "f1_score": 0.14333333333333334,
+          "roc_auc_ovr": 0.8042026989809969
+        },
+        {
+          "class": "Yellowstemborer",
+          "support": 867,
+          "precision": 0.6819852941176471,
+          "recall": 0.4279123414071511,
+          "f1_score": 0.52586817859674,
+          "roc_auc_ovr": 0.7962220135331544
+        },
+        {
+          "class": "ZigZagleafhopper",
+          "support": 94,
+          "precision": 0.18041237113402062,
+          "recall": 0.7446808510638298,
+          "f1_score": 0.29045643153526973,
+          "roc_auc_ovr": 0.9372011753535332
+        }
+      ],
+      "confusion_matrix": [
+        [
+          69,
+          41,
+          31,
+          38,
+          34,
+          17,
+          33,
+          8,
+          41,
+          17,
+          63
+        ],
+        [
+          8,
+          110,
+          9,
+          1,
+          1,
+          14,
+          6,
+          1,
+          19,
+          5,
+          13
+        ],
+        [
+          22,
+          95,
+          191,
+          21,
+          63,
+          43,
+          32,
+          17,
+          43,
+          53,
+          23
+        ],
+        [
+          52,
+          47,
+          27,
+          47,
+          26,
+          31,
+          47,
+          12,
+          66,
+          44,
+          58
+        ],
+        [
+          7,
+          4,
+          19,
+          1,
+          309,
+          0,
+          0,
+          52,
+          0,
+          26,
+          0
+        ],
+        [
+          12,
+          109,
+          22,
+          7,
+          3,
+          85,
+          20,
+          2,
+          47,
+          10,
+          26
+        ],
+        [
+          15,
+          47,
+          6,
+          11,
+          2,
+          20,
+          60,
+          0,
+          23,
+          14,
+          31
+        ],
+        [
+          0,
+          0,
+          1,
+          0,
+          6,
+          0,
+          0,
+          33,
+          0,
+          1,
+          0
+        ],
+        [
+          24,
+          47,
+          11,
+          15,
+          0,
+          40,
+          29,
+          3,
+          43,
+          2,
+          36
+        ],
+        [
+          47,
+          41,
+          37,
+          24,
+          79,
+          76,
+          54,
+          6,
+          64,
+          371,
+          68
+        ],
+        [
+          5,
+          5,
+          0,
+          3,
+          0,
+          4,
+          2,
+          0,
+          4,
+          1,
+          70
+        ]
+      ]
+    }
+  },
+  "model_complementarity": {
+    "ensemble_correct_where_at_least_one_base_model_was_wrong": 334,
+    "ensemble_wrong_where_at_least_one_base_model_was_correct": 343,
+    "all_models_wrong": 2150
+  }
+}
