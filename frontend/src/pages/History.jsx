@@ -2,6 +2,13 @@ import { useEffect, useState } from 'react'
 import { getDiagnosisHistory } from '../services/api'
 import MarkdownReport from '../components/MarkdownReport'
 
+const ALLOWED_CROPS = ['tomato', 'potato', 'corn', 'maize']
+
+function isAllowedThreeCropPrediction(prediction) {
+  const normalized = String(prediction || '').toLowerCase()
+  return ALLOWED_CROPS.some((crop) => normalized.includes(crop))
+}
+
 function History({ setPage }) {
   const [items, setItems] = useState([])
   const [loading, setLoading] = useState(true)
@@ -18,7 +25,10 @@ function History({ setPage }) {
         const data = await getDiagnosisHistory(50, 0, {
           signal: controller.signal,
         })
-        const rows = Array.isArray(data?.items) ? data.items : []
+        const allRows = Array.isArray(data?.items) ? data.items : []
+        const rows = allRows.filter((item) =>
+          isAllowedThreeCropPrediction(item?.prediction)
+        )
         setItems(rows)
         if (rows.length > 0) {
           setSelectedId(rows[0].id)
@@ -51,7 +61,7 @@ function History({ setPage }) {
           Diagnosis History
         </h1>
         <p className="mt-2.5 text-base text-ink-muted">
-          Recent leaf image and sensor diagnoses stored in PostgreSQL.
+          Recent Tomato, Potato, and Corn diagnoses stored in PostgreSQL.
         </p>
       </div>
 
@@ -72,7 +82,9 @@ function History({ setPage }) {
 
       {!loading && !error && items.length === 0 && (
         <div className="mt-8 rounded-lg border border-rule bg-card p-8 text-center">
-          <p className="text-sm text-ink-muted">No diagnosis records found yet.</p>
+          <p className="text-sm text-ink-muted">
+            No Tomato, Potato, or Corn diagnosis records found yet.
+          </p>
           <button
             type="button"
             onClick={() => setPage('detection')}
