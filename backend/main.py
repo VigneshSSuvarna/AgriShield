@@ -1,5 +1,6 @@
 from contextlib import asynccontextmanager
 import asyncio
+import gc
 import io
 import json
 import logging
@@ -12,6 +13,7 @@ from fastapi.middleware.cors import CORSMiddleware
 import joblib
 import numpy as np
 from PIL import Image, UnidentifiedImageError
+import torch
 
 from backend.db import init_db, list_diagnosis_logs, save_diagnosis_log
 from backend.llm_formatter import format_diagnosis_markdown
@@ -137,6 +139,51 @@ def _build_shap_explainer(model: Any, background_data: Any = None) -> Any:
         return None
 
 
+def _get_or_init_shap_explainer(request: Request) -> Any:
+    if os.getenv("ENABLE_SHAP", "true").strip().lower() in {"0", "false", "no"}:
+        return None
+    explainer = getattr(request.app.state, "shap_explainer", None)
+    if explainer is not None:
+        return explainer
+    model = getattr(request.app.state, "model", None)
+    if model is None:
+        return None
+    is_crop_model = getattr(request.app.state, "prediction_type", "") == "crop_recommendation"
+    try:
+        if is_crop_model:
+            explainer = EnsembleSHAP(background_size=30, model=model)
+        else:
+            explainer = _build_shap_explainer(model)
+        request.app.state.shap_explainer = explainer
+        return explainer
+    except Exception as exc:
+        logger.warning("Lazy SHAP initialization failed (%s: %s).", type(exc).__name__, exc)
+        return None
+
+
+def _get_or_init_image_model(request: Request) -> Any:
+    image_model = getattr(request.app.state, "image_model", None)
+    if image_model is not None:
+        return image_model
+    image_model_path = getattr(
+        request.app.state,
+        "image_model_path",
+        Path(
+            os.getenv(
+                "IMAGE_MODEL_PATH",
+                REPO_ROOT / "models" / "best_agri_finetuned.keras",
+            )
+        ),
+    )
+    try:
+        loaded = _load_image_model(image_model_path)
+        request.app.state.image_model = loaded
+        return loaded
+    except Exception as exc:
+        logger.error("Lazy image model load failed from %s: %s", image_model_path, exc)
+        return None
+
+
 def _preprocess_leaf_image(raw_bytes: bytes) -> np.ndarray:
     """Decode, validate JPG/PNG, and preprocess identically to MobileNetV2 training."""
     if len(raw_bytes) == 0:
@@ -172,6 +219,7 @@ def _preprocess_leaf_image(raw_bytes: bytes) -> np.ndarray:
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     app.state.shap_explainer = None
+    app.state.image_model = None
     app.state.prediction_type = "diagnosis"
 
     try:
@@ -261,17 +309,6 @@ async def lifespan(app: FastAPI):
     app.state.prediction_type = (
         "crop_recommendation" if (app.state.model is not None and is_crop_model) else "diagnosis"
     )
-    if app.state.model is not None:
-        if is_crop_model:
-            try:
-                app.state.shap_explainer = EnsembleSHAP(
-                    background_size=30, model=app.state.model
-                )
-                logger.info("Full ensemble SHAP initialized successfully.")
-            except Exception as exc:
-                logger.warning("Ensemble SHAP initialization failed: %s", exc)
-        else:
-            app.state.shap_explainer = _build_shap_explainer(app.state.model)
 
     image_model_path = Path(
         os.getenv(
@@ -279,6 +316,7 @@ async def lifespan(app: FastAPI):
             REPO_ROOT / "models" / "best_agri_finetuned.keras",
         )
     )
+    app.state.image_model_path = image_model_path
     image_class_names_path = os.getenv(
         "IMAGE_CLASS_NAMES_PATH",
         str(REPO_ROOT / "models" / "class_names.json"),
@@ -290,18 +328,15 @@ async def lifespan(app: FastAPI):
     app.state.confidence_threshold = float(
         os.getenv("IMAGE_CONFIDENCE_THRESHOLD", "0.60")
     )
-    try:
-        app.state.image_model = _load_image_model(image_model_path)
-    except Exception as exc:
-        logger.error("Failed to load image model from %s: %s", image_model_path, exc)
-        app.state.image_model = None
+
+    gc.collect()
 
     startup_summary = (
         f"Startup: db={getattr(app.state, 'db_ready', False)} "
-        f"image_model={app.state.image_model is not None} "
+        f"image_model_lazy=True "
         f"sensor_model={app.state.model is not None} "
         f"scaler={app.state.scaler is not None} "
-        f"shap={app.state.shap_explainer is not None}"
+        f"shap_lazy=True"
     )
     logger.warning(startup_summary)
 
@@ -313,6 +348,7 @@ async def lifespan(app: FastAPI):
     app.state.class_names = None
     app.state.image_model = None
     app.state.image_class_names = None
+    gc.collect()
 
 
 def _build_fallback_markdown(contract_data: dict) -> str:
@@ -370,6 +406,15 @@ app.add_middleware(
 )
 
 
+@app.get("/")
+def root(request: Request) -> dict:
+    return {
+        "service": "AgriShield Diagnosis API",
+        "status": "ok",
+        "db_ready": getattr(request.app.state, "db_ready", False),
+    }
+
+
 @app.get("/health")
 def health(request: Request) -> dict:
     return {
@@ -387,7 +432,7 @@ async def diagnose_image(
     request: Request,
     file: UploadFile = File(...),
 ) -> ImageDiagnosisResponse:
-    image_model = getattr(request.app.state, "image_model", None)
+    image_model = _get_or_init_image_model(request)
     class_names = getattr(request.app.state, "image_class_names", None)
     model_version = getattr(request.app.state, "image_model_version", "unknown")
     threshold = float(getattr(request.app.state, "confidence_threshold", 0.60))
@@ -398,16 +443,21 @@ async def diagnose_image(
     raw_bytes = await file.read()
     batch = _preprocess_leaf_image(raw_bytes)
 
+    def _run_image_pred() -> np.ndarray:
+        with torch.inference_mode():
+            preds = image_model.predict(batch, verbose=0)[0]
+        return np.asarray(preds, dtype=float).ravel()
+
     try:
-        raw_probs = await asyncio.to_thread(
-            lambda: np.asarray(image_model.predict(batch, verbose=0)[0], dtype=float).ravel()
-        )
+        raw_probs = await asyncio.to_thread(_run_image_pred)
     except Exception as exc:
         logger.exception("Image model inference failed: %s", exc)
         raise HTTPException(
             status_code=500,
             detail="Image model inference failed.",
         ) from exc
+    finally:
+        gc.collect()
 
     if raw_probs.size != len(class_names) or not np.all(np.isfinite(raw_probs)):
         raise HTTPException(
@@ -470,7 +520,7 @@ def diagnose(payload: DiagnoseRequest, request: Request) -> DiagnosisOutput:
     model = getattr(request.app.state, "model", None)
     scaler = getattr(request.app.state, "scaler", None)
     feature_order = getattr(request.app.state, "feature_order", DEFAULT_FEATURE_ORDER)
-    explainer = getattr(request.app.state, "shap_explainer", None)
+    explainer = _get_or_init_shap_explainer(request)
     class_names = getattr(request.app.state, "class_names", None)
 
     if model is None:
@@ -501,6 +551,8 @@ def diagnose(payload: DiagnoseRequest, request: Request) -> DiagnosisOutput:
             logger.warning("SHAP computation failed (%s).", type(exc).__name__)
             shap_drivers = []
             shap_available = False
+        finally:
+            gc.collect()
 
     truth_table_flags = build_truth_table_flags(
         payload=payload,
@@ -564,14 +616,6 @@ def diagnose(payload: DiagnoseRequest, request: Request) -> DiagnosisOutput:
         shap_available=shap_available,
     )
 
-@app.get("/")
-def root(request: Request) -> dict:
-    return {
-        "service": "AgriShield Diagnosis API",
-        "status": "ok",
-        "db_ready": getattr(request.app.state, "db_ready", False),
-    }
-
 
 @app.get("/history", response_model=DiagnosisHistoryResponse)
 def get_history(
@@ -588,4 +632,3 @@ def get_history(
             status_code=500,
             detail="Failed to retrieve diagnosis history from database.",
         ) from exc
-    

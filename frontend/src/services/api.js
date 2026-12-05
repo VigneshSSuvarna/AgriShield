@@ -8,7 +8,7 @@ const rawBaseUrl =
 
 export const API_BASE_URL = String(rawBaseUrl).trim().replace(/\/+$/, '')
 
-const REQUEST_TIMEOUT_MS = 30000
+const REQUEST_TIMEOUT_MS = 90000
 const HEALTH_TIMEOUT_MS = 20000
 const HEALTH_MAX_ATTEMPTS = 3
 const HEALTH_RETRY_DELAY_MS = 2000
