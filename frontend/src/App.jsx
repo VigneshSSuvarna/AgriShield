@@ -137,7 +137,10 @@ function App() {
 
       let combinedResult = { ...imageResult }
 
-      if (sensorPayload) {
+      if (
+        sensorPayload &&
+        !['unsupported', 'uncertain'].includes(imageResult.classification_status)
+      ) {
         try {
           const sensorResult = await predictSensorDiagnosis(sensorPayload, {
             signal: controller.signal,
@@ -150,6 +153,7 @@ function App() {
             shap_drivers: sensorResult.shap_drivers,
             shap_available: sensorResult.shap_available,
             markdown_metrics: sensorResult.markdown_metrics,
+            warnings: sensorResult.warnings,
           }
         } catch (sensorErr) {
           if (sensorErr?.isCanceled) {
@@ -161,6 +165,9 @@ function App() {
               sensorErr.message || 'Sensor analysis unavailable.',
           }
         }
+      } else if (sensorPayload) {
+        combinedResult.sensor_error =
+          'Sensor analysis was skipped because a supported leaf was not confirmed.'
       }
 
       setBackendHealth((prev) => ({

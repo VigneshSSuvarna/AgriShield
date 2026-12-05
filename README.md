@@ -29,8 +29,9 @@ Defined in `models/class_names.json`:
   - Loads `models/best_agri_finetuned.keras` (fine-tuned MobileNetV2) and `models/class_names.json` once at startup using Keras 3 (`KERAS_BACKEND=torch`).
   - Decodes and verifies the uploaded image with Pillow (rejects empty, corrupted, non-JPG/PNG, or >10 MB uploads with `400`/`415`/`413`).
   - Preprocesses identically to training: RGB conversion, bilinear resize to `224x224`, and scaling `[0, 255]` to `[-1, 1]`.
-  - Returns `{ prediction, confidence, probabilities, is_low_confidence, model_version, message }`.
-  - If top confidence is below `IMAGE_CONFIDENCE_THRESHOLD` (default `0.60`), `is_low_confidence` is set to `true` and the UI prompts the user to retake a clearer photo instead of presenting an uncertain diagnosis.
+  - Supports only tomato, potato, and corn leaves. Monochrome/non-leaf-like images are rejected before classification; predictions below the 75% minimum confidence are shown as uncertain, not healthy or diseased.
+  - Returns `{ prediction, confidence, probabilities, is_low_confidence, classification_status, model_version, message }`, where `classification_status` is `healthy`, `diseased`, `uncertain`, or `unsupported`.
+  - The classifier is closed-set: confidence and image-color screening cannot guarantee that every visually similar, unsupported crop is identified correctly. A separate crop-verification model trained with non-target examples is needed for stronger species-level rejection.
 
 ### 2. Optional Field Sensor & XAI Pipeline (`POST /diagnose`)
 - Users can expand **"Add field sensor readings"** on the detection screen to supply `N`, `P`, `K`, `Soil_pH`, `Temp`, `Humidity`, `Moisture`, and `Rainfall` (validated against `backend/schemas.py`).
@@ -100,7 +101,7 @@ pip install -r backend/requirements.txt
 
 Optional environment configuration (`backend/.env`, see `backend/.env.example`):
 - `LLM_API_KEY` — API key for Groq or OpenRouter (optional; falls back to deterministic Markdown if unset)
-- `IMAGE_CONFIDENCE_THRESHOLD` — confidence threshold for `is_low_confidence` (default `0.60`)
+- `IMAGE_CONFIDENCE_THRESHOLD` — confidence threshold for image predictions; values below `0.75` are raised to the minimum supported threshold
 - `SENSOR_MODEL_PATH` / `SENSOR_SCALER_PATH` — paths to optional sensor `.joblib` artifacts
 
 Start the API server:

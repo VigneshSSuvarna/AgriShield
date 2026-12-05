@@ -1,7 +1,8 @@
 from datetime import datetime
-from typing import Any, Dict, List, Optional
+import math
+from typing import Any, Dict, List, Literal, Optional
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 
 class TruthTableFlag(BaseModel):
@@ -17,14 +18,14 @@ class ShapDriver(BaseModel):
 
 
 class SensorInput(BaseModel):
-    N: float = Field(..., ge=0.0, le=500.0)
-    P: float = Field(..., ge=0.0, le=500.0)
-    K: float = Field(..., ge=0.0, le=500.0)
-    Soil_pH: float = Field(..., ge=0.0, le=14.0)
-    Temp: float = Field(..., ge=-30.0, le=70.0)
-    Humidity: float = Field(..., ge=0.0, le=100.0)
-    Moisture: float = Field(..., ge=0.0, le=100.0)
-    Rainfall: float = Field(0.0, ge=0.0, le=5000.0)
+    N: float
+    P: float
+    K: float
+    Soil_pH: float
+    Temp: float
+    Humidity: float
+    Moisture: float
+    Rainfall: float = 0.0
     water_depletion: Optional[float] = Field(None, ge=0.0, le=1.0)
     planned_actions: List[str] = Field(default_factory=list)
     n_requirement_confirmed: Optional[bool] = None
@@ -38,6 +39,15 @@ class SensorInput(BaseModel):
     registered_treatment_available: Optional[bool] = None
     thresholds: Optional[Dict[str, float]] = None
 
+    @field_validator(
+        "N", "P", "K", "Soil_pH", "Temp", "Humidity", "Moisture", "Rainfall"
+    )
+    @classmethod
+    def sensor_readings_must_be_finite(cls, value: float) -> float:
+        if not math.isfinite(value):
+            raise ValueError("Sensor readings must be finite numbers.")
+        return value
+
 
 DiagnoseRequest = SensorInput
 
@@ -49,6 +59,7 @@ class DiagnosisOutput(BaseModel):
     truth_table_flags: List[TruthTableFlag] = Field(default_factory=list)
     shap_drivers: List[ShapDriver] = Field(default_factory=list)
     shap_available: bool = False
+    warnings: List[str] = Field(default_factory=list)
 
 
 DiagnoseResponse = DiagnosisOutput
@@ -61,6 +72,7 @@ class ImageDiagnosisResponse(BaseModel):
     is_low_confidence: bool
     model_version: str
     message: Optional[str] = None
+    classification_status: Literal["healthy", "diseased", "unsupported", "uncertain"]
 
 
 class DiagnosisHistoryItem(BaseModel):

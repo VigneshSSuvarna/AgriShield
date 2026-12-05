@@ -17,6 +17,7 @@ from .common import (
     sha256_file,
     task_model_dir,
 )
+from ..input_validation import clamp_sensor_features
 
 
 FEATURES_BY_TASK = {
@@ -160,8 +161,11 @@ def predict(
             raise ValueError(f"Feature {name!r} must be finite.")
         numeric_features[name] = numeric_value
 
+    numeric_features, clamp_warnings = clamp_sensor_features(
+        numeric_features, expected_features
+    )
     model, class_labels, feature_statistics = _load_model(task)
-    distribution_warnings = []
+    distribution_warnings = list(clamp_warnings)
     for name in expected_features:
         value = numeric_features[name]
         statistics = feature_statistics[name]

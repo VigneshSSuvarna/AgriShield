@@ -41,28 +41,42 @@ function Results({
     ? demoPrediction
     : prediction || {}
 
-  const isLowConfidence = Boolean(!isDemo && result.is_low_confidence)
+  const isUnsupported = Boolean(
+    !isDemo && result.classification_status === 'unsupported'
+  )
+  const isLowConfidence = Boolean(
+    !isDemo &&
+      !isUnsupported &&
+      (result.is_low_confidence || result.classification_status === 'uncertain')
+  )
 
   // Match prediction to the disease library
   const disease = diseases.find(
     (item) => item.modelLabel === result.prediction
   )
 
-  const cropName =
-    result.crop || disease?.crop || 'Unknown Crop'
+  const cropName = isUnsupported
+    ? 'Not supported'
+    : result.crop || disease?.crop || 'Unknown Crop'
 
   const diseaseName =
     disease?.name ||
     result.prediction ||
     'Unknown Condition'
 
-  const status = isLowConfidence
-    ? 'Uncertain'
-    : disease
-      ? disease.healthy
+  const status = isUnsupported
+    ? 'Unsupported'
+    : isLowConfidence
+      ? 'Uncertain'
+      : result.classification_status === 'healthy'
         ? 'Healthy'
-        : 'Diseased'
-      : 'Unconfirmed'
+        : result.classification_status === 'diseased'
+          ? 'Diseased'
+          : disease
+            ? disease.healthy
+              ? 'Healthy'
+              : 'Diseased'
+            : 'Unconfirmed'
 
   // Convert model confidence to a percentage
   const rawConfidence =
@@ -84,7 +98,11 @@ function Results({
 
   // Top-3 probabilities from real backend response
   const topProbabilities =
-    !isDemo && result.probabilities && typeof result.probabilities === 'object'
+    !isDemo &&
+    !isUnsupported &&
+    !isLowConfidence &&
+    result.probabilities &&
+    typeof result.probabilities === 'object'
       ? Object.entries(result.probabilities)
           .map(([label, prob]) => [label, Number(prob)])
           .filter(([, prob]) => Number.isFinite(prob))
@@ -237,6 +255,20 @@ ${verification}
         </div>
       )}
 
+      {!isDemo && Array.isArray(result.warnings) && result.warnings.length > 0 && (
+        <div
+          role="status"
+          className="mt-6 rounded border border-caution/30 border-l-4 border-l-caution bg-caution-soft px-4 py-3 text-sm text-ink"
+        >
+          <strong className="font-semibold">Sensor input warnings</strong>
+          <ul className="mt-2 list-disc space-y-1 pl-5">
+            {result.warnings.map((warning, index) => (
+              <li key={`${index}-${warning}`}>{warning}</li>
+            ))}
+          </ul>
+        </div>
+      )}
+
       {/* Main result: Specimen photo beside Diagnosis Report Sheet */}
       <section className="mt-8 grid gap-6 lg:grid-cols-12">
 
@@ -270,12 +302,12 @@ ${verification}
         {/* Prediction details (Diagnosis Report Sheet) */}
         <article className="flex flex-col justify-between rounded-lg border border-rule bg-card p-5 sm:p-8 lg:col-span-7">
 
-          {isLowConfidence ? (
+          {isLowConfidence || isUnsupported ? (
             <div role="status" className="flex flex-1 flex-col justify-between">
               <div>
                 <div className="flex flex-wrap items-center justify-between gap-3 border-b border-rule pb-4">
                   <span className="inline-flex items-center rounded border border-caution/30 bg-caution-soft px-3 py-1 font-mono text-xs font-semibold uppercase tracking-wider text-caution">
-                    Low Confidence
+                    {isUnsupported ? 'Unsupported Image' : 'Uncertain Result'}
                   </span>
                   {result.model_version && (
                     <span className="font-mono text-xs text-ink-faint">
@@ -285,7 +317,9 @@ ${verification}
                 </div>
 
                 <h2 className="mt-6 font-serif text-3xl font-semibold leading-tight text-ink">
-                  Not confident enough — retake photo
+                  {isUnsupported
+                    ? 'Supported leaf not confirmed'
+                    : 'Could not confirm the result'}
                 </h2>
 
                 <p className="mt-3 text-base leading-relaxed text-ink-muted">
@@ -294,7 +328,8 @@ ${verification}
                 </p>
               </div>
 
-              <div className="mt-8 border-t border-rule pt-6">
+              {!isUnsupported && (
+                <div className="mt-8 border-t border-rule pt-6">
                 <div className="flex items-baseline justify-between gap-3">
                   <p className="font-mono text-xs font-medium uppercase tracking-wider text-ink-muted">
                     Top Score
@@ -309,7 +344,8 @@ ${verification}
                     style={{ width: `${confidence ?? 0}%` }}
                   />
                 </div>
-              </div>
+                </div>
+              )}
             </div>
           ) : (
             <>
@@ -430,7 +466,7 @@ ${verification}
       )}
 
       {/* Symptoms, Recommendations, and Cause (hidden when low-confidence) */}
-      {!isLowConfidence && (
+      {!isLowConfidence && !isUnsupported && (
         <>
           <section className="mt-8 grid gap-6 md:grid-cols-2">
 
