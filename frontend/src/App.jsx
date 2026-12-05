@@ -1,148 +1,268 @@
-
-import { useState } from 'react'
-import SensorForm, { sensors } from './components/SensorForm'
-import ChoiceToggles from './components/ChoiceToggles'
+import { useCallback, useEffect, useRef, useState } from 'react'
+import Navbar from './components/Navbar'
+import Home from './pages/Home'
+import Detection from './pages/Detection'
+import Results from './pages/Results'
+import History from './pages/History'
+import DiseaseInfo from './pages/DiseaseInfo'
+import {
+  checkBackendHealth,
+  predictLeafDisease,
+  predictSensorDiagnosis,
+} from './services/api'
 
 function App() {
-  // Store the seven sensor readings
-  const [values, setValues] = useState(
-    Object.fromEntries(
-      sensors.map(sensor => [
-        sensor.key,
-        sensor.defaultValue
-      ])
-    )
+  const [page, setPage] = useState('home')
+  const [selectedImage, setSelectedImage] = useState(null)
+  const [prediction, setPrediction] = useState(null)
+  const [demoMode, setDemoMode] = useState(true)
+  const [isLoading, setIsLoading] = useState(false)
+  const [error, setError] = useState('')
+  const [backendHealth, setBackendHealth] = useState({
+    checked: false,
+    reachable: false,
+    model_loaded: false,
+    scaler_loaded: false,
+    shap_loaded: false,
+    image_model_loaded: false,
+    error: null,
+    url: '',
+  })
+  const abortControllerRef = useRef(null)
+  const healthControllerRef = useRef(null)
+
+  const runHealthCheck = useCallback(() => {
+    if (healthControllerRef.current) {
+      healthControllerRef.current.abort()
+    }
+
+    const controller = new AbortController()
+    healthControllerRef.current = controller
+
+    checkBackendHealth(controller.signal).then((status) => {
+      if (controller.signal.aborted) return
+
+      setBackendHealth({
+        checked: true,
+        ...status,
+      })
+    })
+  }, [])
+
+  useEffect(() => {
+    runHealthCheck()
+
+    return () => {
+      if (healthControllerRef.current) {
+        healthControllerRef.current.abort()
+        healthControllerRef.current = null
+      }
+    }
+  }, [runHealthCheck])
+
+  useEffect(() => {
+    if (!backendHealth.checked || backendHealth.reachable) {
+      return undefined
+    }
+
+    const timerId = setTimeout(() => {
+      runHealthCheck()
+    }, 15000)
+
+    return () => {
+      clearTimeout(timerId)
+    }
+  }, [backendHealth.checked, backendHealth.reachable, runHealthCheck])
+
+  const retryHealthCheck = useCallback(() => {
+    runHealthCheck()
+  }, [runHealthCheck])
+
+  const backendReady = Boolean(
+    backendHealth.reachable && backendHealth.image_model_loaded
   )
 
-  // Store selected farming actions
-  const [selectedActions, setSelectedActions] = useState([])
+  function navigateTo(newPage) {
+    if (abortControllerRef.current) {
+      abortControllerRef.current.abort()
+      abortControllerRef.current = null
+    }
+    setIsLoading(false)
 
-  // Store form submission result
-  const [result, setResult] = useState(null)
-
-  // Update the value of a sensor
-  function updateSensor(key, value) {
-    setValues(previous => ({
-      ...previous,
-      [key]: Number(value)
-    }))
-
-    setResult(null)
-  }
-
-  // Select or deselect a farming action
-  function toggleAction(key) {
-    setSelectedActions(previous =>
-      previous.includes(key)
-        ? previous.filter(action => action !== key)
-        : [...previous, key]
-    )
-
-    setResult(null)
-  }
-
-  // Validate and collect form inputs
-  function handleSubmit(event) {
-    event.preventDefault()
-
-    const valid = sensors.every(sensor => {
-      const value = values[sensor.key]
-
-      return (
-        Number.isFinite(value) &&
-        value >= sensor.min &&
-        value <= sensor.max
-      )
-    })
-
-    if (!valid) {
-      alert('Please check your sensor readings.')
-      return
+    if (newPage !== 'results') {
+      setSelectedImage(null)
+      setPrediction(null)
     }
 
-    const formData = {
-      ...values,
-      planned_actions: selectedActions
+    setError('')
+    setPage(newPage)
+    window.scrollTo(0, 0)
+  }
+
+  function handleCancelDetection() {
+    if (abortControllerRef.current) {
+      abortControllerRef.current.abort()
+      abortControllerRef.current = null
     }
+    setIsLoading(false)
+    setError('Detection cancelled.')
+  }
 
-    console.log('Form data:', formData)
+  // Request a real prediction from the backend
+  async function handleDetection(image, sensorPayload = null) {
+    if (!image || isLoading) return
 
-    setResult(formData)
+    const controller = new AbortController()
+    abortControllerRef.current = controller
+
+    setError('')
+    setIsLoading(true)
+
+    try {
+      const imageResult = await predictLeafDisease(image, {
+        signal: controller.signal,
+      })
+
+      if (
+        !imageResult ||
+        typeof imageResult.prediction !== 'string' ||
+        !imageResult.prediction.trim() ||
+        imageResult.confidence == null ||
+        !Number.isFinite(Number(imageResult.confidence))
+      ) {
+        throw new Error(
+          'The backend returned an incomplete prediction.'
+        )
+      }
+
+      let combinedResult = { ...imageResult }
+
+      if (sensorPayload) {
+        try {
+          const sensorResult = await predictSensorDiagnosis(sensorPayload, {
+            signal: controller.signal,
+          })
+          combinedResult = {
+            ...combinedResult,
+            sensor_prediction: sensorResult.prediction,
+            sensor_probabilities: sensorResult.probabilities,
+            truth_table_flags: sensorResult.truth_table_flags,
+            shap_drivers: sensorResult.shap_drivers,
+            shap_available: sensorResult.shap_available,
+            markdown_metrics: sensorResult.markdown_metrics,
+          }
+        } catch (sensorErr) {
+          if (sensorErr?.isCanceled) {
+            throw sensorErr
+          }
+          combinedResult = {
+            ...combinedResult,
+            sensor_error:
+              sensorErr.message || 'Sensor analysis unavailable.',
+          }
+        }
+      }
+
+      setBackendHealth((prev) => ({
+        ...prev,
+        checked: true,
+        reachable: true,
+        image_model_loaded: true,
+        error: null,
+      }))
+      setSelectedImage(image)
+      setPrediction(combinedResult)
+      setDemoMode(false)
+      setPage('results')
+      window.scrollTo(0, 0)
+    } catch (err) {
+      if (err?.isCanceled) {
+        setError('Detection cancelled.')
+      } else {
+        setError(err.message || 'Unable to analyze the image.')
+      }
+    } finally {
+      if (abortControllerRef.current === controller) {
+        abortControllerRef.current = null
+      }
+      setIsLoading(false)
+    }
+  }
+
+  // Open results with clearly labelled sample data
+  function handleDemo(image) {
+    if (!image || isLoading) return
+
+    setSelectedImage(image)
+    setPrediction(null)
+    setDemoMode(true)
+    setError('')
+    setPage('results')
+    window.scrollTo(0, 0)
   }
 
   return (
-    <div className="min-h-screen bg-emerald-50 px-4 py-10 text-slate-800">
-      <main className="mx-auto max-w-4xl">
+    <div className="flex min-h-screen flex-col bg-paper text-ink">
 
-        {/* Header */}
-        <header className="mb-8 text-center">
-          <div className="mb-3 text-5xl">🌱</div>
+      <Navbar
+        page={page === 'results' ? 'detection' : page}
+        setPage={navigateTo}
+      />
 
-          <h1 className="text-4xl font-bold text-emerald-800">
-            AgriShield
-          </h1>
+      <div className="flex-1">
 
-          <p className="mt-3 text-slate-600">
-            Crop Health and Pest Expert System
-          </p>
-
-          <p className="mt-1 text-sm text-slate-500">
-            Enter soil and environmental readings
-            to begin an assessment.
-          </p>
-        </header>
-
-        {/* Main Input Form */}
-        <form onSubmit={handleSubmit} className="space-y-6">
-
-          {/* Sensor Sliders */}
-          <SensorForm
-            values={values}
-            onChange={updateSensor}
-          />
-
-          {/* Farming Action Checkboxes */}
-          <ChoiceToggles
-            selectedActions={selectedActions}
-            onToggle={toggleAction}
-          />
-
-          {/* Submit Button */}
-          <button
-            type="submit"
-            className="w-full rounded-xl bg-emerald-700 px-6 py-4 font-semibold text-white hover:bg-emerald-800"
-          >
-            Check Inputs
-          </button>
-        </form>
-
-        {/* Form Submission Result */}
-        {result && (
-          <section className="mt-6 rounded-2xl bg-white p-6 shadow-sm">
-
-            <h2 className="mb-3 text-xl font-semibold text-emerald-800">
-              Form Data Collected
-            </h2>
-
-            <p className="mb-4 text-sm text-slate-600">
-              Sensor values and planned actions have
-              been collected successfully.
-              Backend diagnosis is not connected yet.
-            </p>
-
-            <pre className="overflow-x-auto rounded-xl bg-slate-100 p-4 text-sm">
-              {JSON.stringify(result, null, 2)}
-            </pre>
-
-          </section>
+        {page === 'home' && (
+          <Home setPage={navigateTo} />
         )}
 
-        {/* Footer */}
-        <footer className="mt-8 text-center text-sm text-slate-500">
-          AgriShield • Crop Health & Pest Expert System
-        </footer>
+        {page === 'detection' && (
+          <Detection
+            onDetect={handleDetection}
+            onCancel={handleCancelDetection}
+            onPreviewDemo={handleDemo}
+            onRetryHealth={retryHealthCheck}
+            isLoading={isLoading}
+            error={error}
+            backendReady={backendReady}
+            backendHealth={backendHealth}
+          />
+        )}
 
-      </main>
+        {page === 'results' && (
+          <Results
+            image={selectedImage}
+            prediction={prediction}
+            isDemo={demoMode}
+            setPage={navigateTo}
+          />
+        )}
+
+        {page === 'history' && (
+          <History setPage={navigateTo} />
+        )}
+
+        {page === 'diseases' && (
+          <DiseaseInfo />
+        )}
+
+      </div>
+
+      <footer className="mt-16 border-t border-rule bg-paper-alt/60 px-6 py-8">
+        <div className="mx-auto flex max-w-6xl flex-col items-start justify-between gap-3 sm:flex-row sm:items-center">
+          <div>
+            <p className="font-serif text-lg font-semibold text-ink">
+              AgriShield
+            </p>
+            <p className="mt-0.5 text-sm text-ink-muted">
+              Crop Health and Pest Expert System
+            </p>
+          </div>
+          <p className="font-mono text-xs uppercase tracking-wider text-ink-faint">
+            AI-Powered Crop Disease Detection
+          </p>
+        </div>
+      </footer>
+
     </div>
   )
 }

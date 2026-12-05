@@ -1,22 +1,573 @@
+from contextlib import asynccontextmanager
+import io
 import json
-from fastapi import FastAPI
+import logging
+import os
+from pathlib import Path
+from typing import Any, Dict, List, Optional
+
+from fastapi import FastAPI, File, HTTPException, Query, Request, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
-from schemas import SensorInput, DiagnosisOutput
+import joblib
+import numpy as np
+from PIL import Image, UnidentifiedImageError
 
-app = FastAPI(title="Crop Pest Expert System API")
+from backend.db import init_db, list_diagnosis_logs, save_diagnosis_log
+from backend.llm_formatter import format_diagnosis_markdown
+from backend.llm_formatter.prompt_templates import assemble_markdown_report
+from backend.ml_engine.predict import predict_sensor_diagnosis
+from backend.schemas import (
+    DiagnoseRequest,
+    DiagnoseResponse,
+    DiagnosisHistoryItem,
+    DiagnosisHistoryResponse,
+    DiagnosisOutput,
+    ImageDiagnosisResponse,
+    ShapDriver,
+)
+from backend.shap_explainer import compute_shap_drivers
+from backend.xai_rules.ensemble_shap import EnsembleSHAP
+from backend.xai_rules.truth_table import build_truth_table_flags
 
-# Configure CORS for frontend communication
+logger = logging.getLogger(__name__)
+
+BACKEND_DIR = Path(__file__).resolve().parent
+REPO_ROOT = BACKEND_DIR.parent
+
+MAX_IMAGE_BYTES = 10 * 1024 * 1024
+ALLOWED_IMAGE_FORMATS = {"JPEG", "PNG"}
+IMAGE_SIZE = (224, 224)
+
+DEFAULT_FEATURE_ORDER: List[str] = [
+    "N",
+    "P",
+    "K",
+    "Soil_pH",
+    "Temp",
+    "Humidity",
+    "Moisture",
+    "Rainfall",
+]
+
+CROP_ENSEMBLE_FEATURE_ORDER: List[str] = [
+    "N",
+    "P",
+    "K",
+    "Temp",
+    "Humidity",
+    "Soil_pH",
+    "Rainfall",
+]
+
+
+def _load_class_names(path_str: Optional[str]) -> Optional[List[str]]:
+    if not path_str:
+        return None
+    path = Path(path_str)
+    if not path.exists():
+        return None
+    with open(path, "r", encoding="utf-8") as f:
+        data = json.load(f)
+    return list(data) if isinstance(data, list) else None
+
+
+def _validate_sensor_artifacts(
+    model: Any,
+    scaler: Any,
+    feature_order: List[str],
+    class_names: Optional[List[str]],
+) -> None:
+    expected_features = len(feature_order)
+
+    if scaler is not None and hasattr(scaler, "n_features_in_"):
+        n_in = getattr(scaler, "n_features_in_")
+        if isinstance(n_in, (int, np.integer)) and int(n_in) != expected_features:
+            raise RuntimeError(
+                f"Scaler expects {int(n_in)} features, but feature_order has {expected_features}."
+            )
+
+    if model is not None and hasattr(model, "n_features_in_"):
+        n_in = getattr(model, "n_features_in_")
+        if isinstance(n_in, (int, np.integer)) and int(n_in) != expected_features:
+            raise RuntimeError(
+                f"Sensor model expects {int(n_in)} features, but feature_order has {expected_features}."
+            )
+
+    if (
+        model is not None
+        and class_names is not None
+        and hasattr(model, "classes_")
+        and not isinstance(model.classes_, type(model))
+    ):
+        model_classes = list(model.classes_)
+        if len(class_names) != len(model_classes):
+            raise RuntimeError(
+                f"class_names length ({len(class_names)}) does not match model.classes_ ({len(model_classes)})."
+            )
+
+
+def _load_image_model(model_path: Path) -> Any:
+    if not model_path.exists():
+        return None
+    os.environ.setdefault("KERAS_BACKEND", "torch")
+    os.environ.setdefault("KERAS_HOME", str(BACKEND_DIR / ".keras"))
+    import keras
+
+    return keras.models.load_model(model_path, compile=False)
+
+
+def _build_shap_explainer(model: Any, background_data: Any = None) -> Any:
+    """Create a SHAP explainer once at startup if model and shap are available."""
+    if model is None:
+        return None
+    try:
+        import shap
+
+        if background_data is not None:
+            return shap.Explainer(model, background_data)
+        try:
+            return shap.Explainer(model)
+        except Exception:
+            # VotingClassifier ensembles aren't directly supported without a masker;
+            # fall back to the first fitted tree estimator (RF / XGB / LGBM).
+            if hasattr(model, "estimators_") and model.estimators_:
+                return shap.TreeExplainer(model.estimators_[0])
+            raise
+    except Exception as exc:
+        logger.warning("SHAP explainer skipped (%s: %s).", type(exc).__name__, exc)
+        return None
+
+
+def _preprocess_leaf_image(raw_bytes: bytes) -> np.ndarray:
+    """Decode, validate JPG/PNG, and preprocess identically to MobileNetV2 training."""
+    if len(raw_bytes) == 0:
+        raise HTTPException(status_code=400, detail="Uploaded file is empty.")
+    if len(raw_bytes) > MAX_IMAGE_BYTES:
+        raise HTTPException(status_code=413, detail="Image size must be less than 10 MB.")
+
+    try:
+        with Image.open(io.BytesIO(raw_bytes)) as probe:
+            img_format = (probe.format or "").upper()
+            probe.verify()
+    except (UnidentifiedImageError, OSError, SyntaxError) as exc:
+        raise HTTPException(
+            status_code=400,
+            detail="Invalid or corrupted image file.",
+        ) from exc
+
+    if img_format not in ALLOWED_IMAGE_FORMATS:
+        raise HTTPException(
+            status_code=415,
+            detail="Unsupported image format. Please upload a JPG or PNG image.",
+        )
+
+    with Image.open(io.BytesIO(raw_bytes)) as img:
+        rgb_img = img.convert("RGB")
+        resized = rgb_img.resize(IMAGE_SIZE, Image.Resampling.BILINEAR)
+        arr = np.asarray(resized, dtype=np.float32)
+
+    # Matches tf.keras.applications.mobilenet_v2.preprocess_input: scale [0, 255] -> [-1, 1]
+    arr = (arr / 127.5) - 1.0
+    return np.expand_dims(arr, axis=0)
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    app.state.shap_explainer = None
+    app.state.prediction_type = "diagnosis"
+
+    try:
+        init_db()
+        app.state.db_ready = True
+    except Exception as exc:
+        app.state.db_ready = False
+        logger.warning(
+            "Database initialization skipped (%s: %s).",
+            type(exc).__name__,
+            exc,
+        )
+
+    crop_model_path = (
+        REPO_ROOT / "models" / "ensemble" / "crop_recommendation" / "ensemble_model.joblib"
+    )
+    model_path = Path(
+        os.getenv(
+            "SENSOR_MODEL_PATH",
+            BACKEND_DIR / "models" / "sensor_model.joblib",
+        )
+    )
+    scaler_path = Path(
+        os.getenv(
+            "SENSOR_SCALER_PATH",
+            BACKEND_DIR / "models" / "sensor_scaler.joblib",
+        )
+    )
+
+    is_crop_model = model_path.resolve() == crop_model_path.resolve()
+
+    feature_order_env = os.getenv("SENSOR_FEATURE_ORDER", "").strip()
+    if feature_order_env:
+        app.state.feature_order = [
+            col.strip() for col in feature_order_env.split(",") if col.strip()
+        ]
+    elif is_crop_model:
+        app.state.feature_order = list(CROP_ENSEMBLE_FEATURE_ORDER)
+    else:
+        app.state.feature_order = list(DEFAULT_FEATURE_ORDER)
+
+    app.state.class_names = _load_class_names(os.getenv("SENSOR_CLASS_NAMES_PATH"))
+    if is_crop_model and app.state.class_names is None:
+        app.state.class_names = _load_class_names(
+            str(REPO_ROOT / "models" / "ensemble" / "crop_recommendation" / "class_names.json")
+        )
+
+    try:
+        app.state.model = joblib.load(model_path) if model_path.exists() else None
+    except Exception as exc:
+        logger.warning(
+            "Sensor model failed to load from %s (%s: %s); skipping.",
+            model_path,
+            type(exc).__name__,
+            exc,
+        )
+        app.state.model = None
+
+    try:
+        app.state.scaler = joblib.load(scaler_path) if scaler_path.exists() else None
+    except Exception as exc:
+        logger.warning(
+            "Sensor scaler failed to load from %s (%s: %s); skipping.",
+            scaler_path,
+            type(exc).__name__,
+            exc,
+        )
+        app.state.scaler = None
+
+    try:
+        _validate_sensor_artifacts(
+            app.state.model,
+            app.state.scaler,
+            app.state.feature_order,
+            app.state.class_names,
+        )
+    except Exception as exc:
+        logger.warning(
+            "Sensor artifact validation failed (%s: %s); disabling sensor model.",
+            type(exc).__name__,
+            exc,
+        )
+        app.state.model = None
+        app.state.scaler = None
+        app.state.shap_explainer = None
+
+    app.state.prediction_type = (
+        "crop_recommendation" if (app.state.model is not None and is_crop_model) else "diagnosis"
+    )
+    if app.state.model is not None:
+        if is_crop_model:
+            try:
+                app.state.shap_explainer = EnsembleSHAP(
+                    background_size=30, model=app.state.model
+                )
+                logger.info("Full ensemble SHAP initialized successfully.")
+            except Exception as exc:
+                logger.warning("Ensemble SHAP initialization failed: %s", exc)
+        else:
+            app.state.shap_explainer = _build_shap_explainer(app.state.model)
+
+    image_model_path = Path(
+        os.getenv(
+            "IMAGE_MODEL_PATH",
+            REPO_ROOT / "models" / "best_agri_finetuned.keras",
+        )
+    )
+    image_class_names_path = os.getenv(
+        "IMAGE_CLASS_NAMES_PATH",
+        str(REPO_ROOT / "models" / "class_names.json"),
+    )
+    app.state.image_class_names = _load_class_names(image_class_names_path)
+    app.state.image_model_version = os.getenv(
+        "IMAGE_MODEL_VERSION", image_model_path.name
+    )
+    app.state.confidence_threshold = float(
+        os.getenv("IMAGE_CONFIDENCE_THRESHOLD", "0.60")
+    )
+    try:
+        app.state.image_model = _load_image_model(image_model_path)
+    except Exception as exc:
+        logger.error("Failed to load image model from %s: %s", image_model_path, exc)
+        app.state.image_model = None
+
+    startup_summary = (
+        f"Startup: db={getattr(app.state, 'db_ready', False)} "
+        f"image_model={app.state.image_model is not None} "
+        f"sensor_model={app.state.model is not None} "
+        f"scaler={app.state.scaler is not None} "
+        f"shap={app.state.shap_explainer is not None}"
+    )
+    logger.warning(startup_summary)
+
+    yield
+
+    app.state.model = None
+    app.state.scaler = None
+    app.state.shap_explainer = None
+    app.state.class_names = None
+    app.state.image_model = None
+    app.state.image_class_names = None
+
+
+def _build_fallback_markdown(contract_data: dict) -> str:
+    """Generate a deterministic prediction report."""
+    prediction = contract_data.get("prediction", "Unknown")
+    lines = []
+    for driver in contract_data.get("shap_drivers") or []:
+        feature = driver.get("feature", "Sensor")
+        impact = float(driver.get("impact", 0.0))
+        if impact > 0:
+            direction = "Positive contribution"
+        elif impact < 0:
+            direction = "Negative contribution"
+        else:
+            direction = "Zero contribution"
+        lines.append(
+            f"- **{feature} ({impact:+.2f}):** "
+            f"{direction} to the model score for {prediction}."
+        )
+    bullets = "\n".join(lines) or "- SHAP feature attribution unavailable."
+    return assemble_markdown_report(contract_data, bullets)
+
+
+def _get_allowed_origins() -> List[str]:
+    defaults = [
+        "http://localhost:5173",
+        "http://127.0.0.1:5173",
+    ]
+    extra = [
+        origin.strip().rstrip("/")
+        for origin in os.getenv("CORS_ORIGINS", "").split(",")
+        if origin.strip()
+    ]
+    frontend_url = os.getenv("FRONTEND_URL", "").strip().rstrip("/")
+    if frontend_url:
+        extra.append(frontend_url)
+
+    origins: List[str] = []
+    for item in defaults + extra:
+        if item and item not in origins:
+            origins.append(item)
+    return origins
+
+
+app = FastAPI(title="AgriShield Diagnosis API", lifespan=lifespan)
+
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"], # Change to specific frontend URL in production
+    allow_origins=_get_allowed_origins(),
+    allow_origin_regex=r"^(https://.*\.vercel\.app|https?://(localhost|127\.0\.0\.1)(:\d+)?)$",
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
 )
 
-@app.post("/diagnose", response_model=DiagnosisOutput)
-async def get_diagnosis(sensor_data: SensorInput):
-    # Load and return the mock JSON contract for Phase 1 parallel development
-    with open("contract_mock.json", "r") as file:
-        mock_data = json.load(file)
-    return mock_data
+
+@app.get("/health")
+def health(request: Request) -> dict:
+    return {
+        "status": "ok",
+        "db_ready": getattr(request.app.state, "db_ready", False),
+        "model_loaded": getattr(request.app.state, "model", None) is not None,
+        "scaler_loaded": getattr(request.app.state, "scaler", None) is not None,
+        "shap_loaded": getattr(request.app.state, "shap_explainer", None) is not None,
+        "image_model_loaded": getattr(request.app.state, "image_model", None) is not None,
+    }
+
+
+@app.post("/diagnose-image", response_model=ImageDiagnosisResponse)
+async def diagnose_image(
+    request: Request,
+    file: UploadFile = File(...),
+) -> ImageDiagnosisResponse:
+    image_model = getattr(request.app.state, "image_model", None)
+    class_names = getattr(request.app.state, "image_class_names", None)
+    model_version = getattr(request.app.state, "image_model_version", "unknown")
+    threshold = float(getattr(request.app.state, "confidence_threshold", 0.60))
+
+    if image_model is None or not class_names:
+        raise HTTPException(status_code=503, detail="Image model not loaded")
+
+    raw_bytes = await file.read()
+    batch = _preprocess_leaf_image(raw_bytes)
+
+    raw_probs = np.asarray(image_model.predict(batch, verbose=0)[0], dtype=float).ravel()
+    if raw_probs.size != len(class_names) or not np.all(np.isfinite(raw_probs)):
+        raise HTTPException(
+            status_code=500,
+            detail="Image model returned an invalid probability vector.",
+        )
+
+    ranked = sorted(
+        zip(class_names, raw_probs.tolist()),
+        key=lambda item: item[1],
+        reverse=True,
+    )
+
+    top_label, top_conf = ranked[0]
+    is_low_confidence = bool(top_conf < threshold)
+    probabilities: Dict[str, float] = {
+        label: round(float(prob), 4) for label, prob in ranked
+    }
+    message = (
+        "Not confident enough — please retake a clearer photo of a single leaf."
+        if is_low_confidence
+        else None
+    )
+    markdown_summary = (
+        f"### Leaf Image Diagnosis\n"
+        f"- **Primary Prediction:** {top_label} ({top_conf * 100:.1f}% confidence)\n"
+        f"- **Model Version:** {model_version}\n"
+        f"- **Status:** {message or 'High-confidence leaf classification'}"
+    )
+
+    try:
+        save_diagnosis_log(
+            prediction=top_label,
+            probabilities=probabilities,
+            truth_table_flags=[],
+            shap_drivers=[],
+            markdown_report=markdown_summary,
+            input_payload={
+                "source": "image",
+                "filename": file.filename,
+                "model_version": model_version,
+                "is_low_confidence": is_low_confidence,
+            },
+        )
+    except Exception as exc:
+        logger.warning("Failed to persist image diagnosis log: %s", exc)
+
+    return ImageDiagnosisResponse(
+        prediction=top_label,
+        confidence=round(float(top_conf), 4),
+        probabilities=probabilities,
+        is_low_confidence=is_low_confidence,
+        model_version=model_version,
+        message=message,
+    )
+
+
+@app.post("/diagnose", response_model=DiagnoseResponse)
+def diagnose(payload: DiagnoseRequest, request: Request) -> DiagnosisOutput:
+    model = getattr(request.app.state, "model", None)
+    scaler = getattr(request.app.state, "scaler", None)
+    feature_order = getattr(request.app.state, "feature_order", DEFAULT_FEATURE_ORDER)
+    explainer = getattr(request.app.state, "shap_explainer", None)
+    class_names = getattr(request.app.state, "class_names", None)
+
+    if model is None:
+        raise HTTPException(status_code=503, detail="Model not loaded")
+
+    prediction, probabilities = predict_sensor_diagnosis(
+        payload=payload,
+        model=model,
+        scaler=scaler,
+        feature_order=feature_order,
+        class_names=class_names,
+    )
+
+    shap_drivers: List[ShapDriver] = []
+    shap_available = False
+    if explainer is not None:
+        try:
+            shap_drivers = compute_shap_drivers(
+                payload=payload,
+                model=model,
+                scaler=scaler,
+                feature_order=feature_order,
+                explainer=explainer,
+                top_k=5,
+            )
+            shap_available = len(shap_drivers) > 0
+        except Exception as exc:
+            logger.warning("SHAP computation failed (%s).", type(exc).__name__)
+            shap_drivers = []
+            shap_available = False
+
+    truth_table_flags = build_truth_table_flags(
+        payload=payload,
+        prediction=prediction,
+        thresholds=payload.thresholds,
+    )
+
+    serialized_flags = [
+        {
+            "rule": flag.rule,
+            "status": flag.status,
+            **({"message": flag.message} if flag.message is not None else {}),
+            **(
+                {"remediation": flag.remediation}
+                if getattr(flag, "remediation", None) is not None
+                else {}
+            ),
+        }
+        for flag in truth_table_flags
+    ]
+    serialized_drivers = [
+        {"feature": drv.feature, "impact": drv.impact} for drv in shap_drivers
+    ]
+
+    contract_data = {
+        "prediction_type": getattr(request.app.state, "prediction_type", "diagnosis"),
+        "prediction": prediction,
+        "probabilities": probabilities,
+        "truth_table_flags": [
+            {"rule": flag.rule, "status": flag.status} for flag in truth_table_flags
+        ],
+        "shap_drivers": serialized_drivers,
+    }
+
+    try:
+        markdown_metrics, _ = format_diagnosis_markdown(contract_data)
+        if not markdown_metrics or not markdown_metrics.strip():
+            markdown_metrics = _build_fallback_markdown(contract_data)
+    except Exception as exc:
+        logger.warning("LLM pipeline error (%s); using fallback report.", type(exc).__name__)
+        markdown_metrics = _build_fallback_markdown(contract_data)
+
+    try:
+        save_diagnosis_log(
+            prediction=prediction,
+            probabilities=probabilities,
+            truth_table_flags=serialized_flags,
+            shap_drivers=serialized_drivers,
+            markdown_report=markdown_metrics,
+            input_payload=payload.model_dump(mode="json"),
+        )
+    except Exception as exc:
+        logger.warning("Failed to persist diagnosis log: %s", exc)
+
+    return DiagnosisOutput(
+        prediction=prediction,
+        probabilities=probabilities,
+        markdown_metrics=markdown_metrics,
+        truth_table_flags=truth_table_flags,
+        shap_drivers=shap_drivers,
+        shap_available=shap_available,
+    )
+
+
+@app.get("/history", response_model=DiagnosisHistoryResponse)
+def get_history(
+    limit: int = Query(default=20, ge=1, le=100),
+    offset: int = Query(default=0, ge=0),
+) -> DiagnosisHistoryResponse:
+    try:
+        rows = list_diagnosis_logs(limit=limit, offset=offset)
+        items = [DiagnosisHistoryItem.model_validate(row) for row in rows]
+        return DiagnosisHistoryResponse(items=items, total=len(items))
+    except Exception as exc:
+        logger.error("Failed to retrieve diagnosis history (%s).", type(exc).__name__)
+        raise HTTPException(
+            status_code=500,
+            detail="Failed to retrieve diagnosis history from database.",
+        ) from exc

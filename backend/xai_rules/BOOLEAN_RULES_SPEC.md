@@ -95,3 +95,8 @@ The system generates 512 combinations of confirmation flags while holding the su
 Each combination contains the evaluation results of R1–R10.
 
 The current input
+The current input is marked as the active state only when
+all nine confirmation flags are valid Boolean values.
+
+If any confirmation flag is missing or invalid,
+no truth table row is marked as the current state.

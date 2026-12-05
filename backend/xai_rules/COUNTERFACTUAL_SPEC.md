@@ -74,3 +74,20 @@ Heatmap dimensions: 7 x 7
 ### Conclusion
 The Week 5 counterfactual explanation module has been
 implemented and tested within the standalone XAI pipeline.
+
+## Updated Integration Verification
+
+- Backend regression and integration tests: 44 passed.
+- Sensor ensemble SHAP integrated into the main API.
+- Counterfactual remediation integrated into POST /diagnose.
+- Standalone Grad-CAM API restored and tested.
+- Grad-CAM heatmap dimensions: 7 x 7.
+- Truth table combinations: 512.
+- Active truth table states: 1 for complete Boolean inputs.
+- TRUE rules: 6.
+- FALSE rules: 4.
+- UNKNOWN rules: 0.
+
+The standalone XAI API remains a separate prototype.
+Counterfactual explanations describe hypothetical rule
+activation, not instructions to change farming conditions.

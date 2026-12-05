@@ -1,60 +1,88 @@
 
-import json
+from typing import Any, Dict, List, Optional, Tuple
+
 import numpy as np
-import tensorflow as tf
-
-# Model settings
-MODEL_PATH = "models/best_agri_finetuned.keras"
-CLASS_PATH = "models/class_names.json"
-IMAGE_SIZE = (224, 224)
-
-# Load trained model
-model = tf.keras.models.load_model(MODEL_PATH)
-
-# Load class names
-with open(CLASS_PATH, "r") as file:
-    class_names = json.load(file)
+import pandas as pd
 
 
-def predict_disease(image_path):
-    # Read image
-    image = tf.keras.utils.load_img(
-        image_path,
-        target_size=IMAGE_SIZE
+def predict_sensor_diagnosis(
+    payload: Any,
+    model: Any,
+    scaler: Any,
+    feature_order: List[str],
+    class_names: Optional[List[str]] = None,
+) -> Tuple[str, Dict[str, float]]:
+
+    row = [
+        float(getattr(payload, feat))
+        for feat in feature_order
+    ]
+
+    X = np.array([row], dtype=float)
+
+    # Use the original training feature names.
+    model_features = getattr(
+        model, "feature_names_in_", None
     )
 
-    # Convert image into array
-    image_array = tf.keras.utils.img_to_array(image)
+    if isinstance(model_features, (list, tuple, np.ndarray, pd.Index)):
+        if len(model_features) != len(feature_order):
+            raise ValueError("Model feature count mismatch")
 
-    # Add batch dimension
-    image_array = np.expand_dims(image_array, axis=0)
+        X = pd.DataFrame(
+            X,
+            columns=list(model_features)
+        )
 
-    # Apply MobileNetV2 preprocessing
-    image_array = tf.keras.applications.mobilenet_v2.preprocess_input(
-        image_array
-    )
+    # Avoid double scaling when preprocessing
+    # is already included in the trained pipeline.
+    has_preprocessor = (
+    isinstance(getattr(model, "named_steps", None), dict)
+    and "preprocessor" in model.named_steps
+)
 
-    # Predict
-    predictions = model.predict(image_array, verbose=0)
+    if scaler is not None and not has_preprocessor:
+        X = scaler.transform(X)
 
-    # Get predicted class
-    predicted_index = np.argmax(predictions[0])
-    confidence = float(predictions[0][predicted_index]) * 100
+    if hasattr(model, "predict_proba"):
 
-    predicted_class = class_names[predicted_index]
+        raw_probs = np.asarray(
+            model.predict_proba(X)[0],
+            dtype=float
+        ).ravel()
 
-    return {
-        "prediction": predicted_class,
-        "confidence": round(confidence, 2)
-    }
+        if (
+            raw_probs.size == 0
+            or not np.all(np.isfinite(raw_probs))
+        ):
+            raise ValueError("Invalid model probabilities")
 
+        if class_names and len(class_names) == len(raw_probs):
+            labels = [str(c) for c in class_names]
 
-if __name__ == "__main__":
-    image_path = input("Enter leaf image path: ")
+        elif (
+            hasattr(model, "classes_")
+            and len(model.classes_) == len(raw_probs)
+        ):
+            labels = [str(c) for c in model.classes_]
 
-    result = predict_disease(image_path)
+        else:
+            labels = [
+                f"Class_{i}"
+                for i in range(len(raw_probs))
+            ]
 
-    print("\nAGRISHIELD PREDICTION")
-    print("--------------------")
-    print("Disease:", result["prediction"])
-    print("Confidence:", str(result["confidence"]) + "%")
+        probabilities = {
+            label: round(float(prob), 4)
+            for label, prob in zip(labels, raw_probs)
+        }
+
+        best_idx = int(np.argmax(raw_probs))
+
+        return labels[best_idx], probabilities
+
+    raw_pred = model.predict(X)
+
+    pred_label = str(raw_pred[0])
+
+    return pred_label, {pred_label: 1.0}

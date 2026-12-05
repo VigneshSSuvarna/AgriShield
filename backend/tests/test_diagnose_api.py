@@ -1,0 +1,278 @@
+from datetime import datetime, timezone
+import io
+from pathlib import Path
+from unittest.mock import MagicMock, patch
+
+from fastapi.testclient import TestClient
+from PIL import Image
+import pytest
+
+from backend.main import MAX_IMAGE_BYTES, app
+
+
+VALID_PAYLOAD = {
+    "N": 15.0,
+    "P": 18.0,
+    "K": 14.0,
+    "Soil_pH": 5.2,
+    "Temp": 35.0,
+    "Humidity": 85.0,
+    "Moisture": 15.0,
+    "Rainfall": 120.0,
+    "planned_actions": ["irrigate", "apply_nitrogen"],
+    "n_requirement_confirmed": True,
+    "p_requirement_confirmed": True,
+    "k_requirement_confirmed": True,
+    "irrigation_required": True,
+    "waterlogging_risk": False,
+    "acidity_confirmed": True,
+    "alkalinity_confirmed": False,
+    "registered_treatment_available": True,
+}
+
+
+@pytest.fixture(autouse=True)
+def _mock_db_calls():
+    """Prevent unit tests from opening live PostgreSQL connections on startup or logging."""
+    with patch("backend.main.init_db"), patch("backend.main.save_diagnosis_log"):
+        yield
+
+
+def _make_png_bytes(size=(64, 64), color=(40, 120, 40)) -> bytes:
+    buf = io.BytesIO()
+    Image.new("RGB", size, color).save(buf, format="PNG")
+    return buf.getvalue()
+
+
+def test_health_reports_artifact_flags():
+    with TestClient(app) as client:
+        response = client.get("/health")
+
+    assert response.status_code == 200
+    body = response.json()
+    assert body["status"] == "ok"
+    assert "db_ready" in body
+    assert "model_loaded" in body
+    assert "scaler_loaded" in body
+    assert "shap_loaded" in body
+    assert "image_model_loaded" in body
+    assert body["image_model_loaded"] is True
+
+
+def test_lifespan_initializes_app_state_once(monkeypatch):
+    for var in (
+        "SENSOR_MODEL_PATH",
+        "SENSOR_SCALER_PATH",
+        "SENSOR_CLASS_NAMES_PATH",
+        "SENSOR_FEATURE_ORDER",
+    ):
+        monkeypatch.delenv(var, raising=False)
+
+    mock_model = MagicMock()
+    mock_model.classes_ = ["Healthy Crop", "Fungal Blight Surge"]
+    mock_model.predict_proba.return_value = [[0.8, 0.2]]
+    mock_scaler = MagicMock()
+    mock_scaler.transform.side_effect = lambda x: x
+
+    def _fake_load(path):
+        return mock_scaler if "scaler" in str(path).lower() else mock_model
+
+    orig_exists = Path.exists
+
+    def _fake_exists(path_obj):
+        if str(path_obj).endswith(".joblib"):
+            return True
+        return orig_exists(path_obj)
+
+    with patch("backend.main.joblib.load", side_effect=_fake_load) as mock_load:
+        with patch.object(Path, "exists", _fake_exists):
+            with TestClient(app) as client:
+                assert hasattr(client.app.state, "model")
+                assert hasattr(client.app.state, "scaler")
+                assert hasattr(client.app.state, "feature_order")
+                assert hasattr(client.app.state, "shap_explainer")
+                initial_calls = mock_load.call_count
+
+                with patch(
+                    "backend.main.format_diagnosis_markdown",
+                    return_value=(
+                        "### Diagnosis Summary\n- **Primary Prediction:** Healthy Crop (80% confidence)",
+                        0.01,
+                    ),
+                ):
+                    res = client.post("/diagnose", json=VALID_PAYLOAD)
+                    assert res.status_code == 200
+
+                assert mock_load.call_count == initial_calls
+
+
+def test_diagnose_returns_503_when_model_not_loaded():
+    with TestClient(app) as client:
+        client.app.state.model = None
+        response = client.post("/diagnose", json=VALID_PAYLOAD)
+
+    assert response.status_code == 503
+    assert response.json()["detail"] == "Model not loaded"
+
+
+def test_diagnose_valid_request_returns_200_without_fake_shap():
+    mock_model = MagicMock()
+    mock_model.classes_ = ["Healthy Crop", "Fungal Blight Surge"]
+    mock_model.predict_proba.return_value = [[0.82, 0.18]]
+
+    with patch(
+        "backend.main.format_diagnosis_markdown",
+        return_value=(
+            "### Diagnosis Summary\n- **Primary Prediction:** Healthy Crop (82% confidence)",
+            0.01,
+        ),
+    ):
+        with TestClient(app) as client:
+            client.app.state.model = mock_model
+            client.app.state.scaler = None
+            client.app.state.shap_explainer = None
+            client.app.state.class_names = None
+            client.app.state.prediction_type = "diagnosis"
+            response = client.post("/diagnose", json=VALID_PAYLOAD)
+
+    assert response.status_code == 200
+    body = response.json()
+    assert body["prediction"] == "Healthy Crop"
+    assert isinstance(body["probabilities"], dict)
+    assert isinstance(body["markdown_metrics"], str)
+    assert len(body["truth_table_flags"]) == 10
+    assert body["shap_drivers"] == []
+    assert body["shap_available"] is False
+
+
+def test_diagnose_invalid_schema_returns_422():
+    bad_payload = dict(VALID_PAYLOAD)
+    bad_payload["Soil_pH"] = 99.0
+
+    with TestClient(app) as client:
+        response = client.post("/diagnose", json=bad_payload)
+
+    assert response.status_code == 422
+
+
+def test_diagnose_llm_failure_falls_back_to_200_markdown():
+    mock_model = MagicMock()
+    mock_model.classes_ = ["Healthy Crop", "Fungal Blight Surge"]
+    mock_model.predict_proba.return_value = [[0.75, 0.25]]
+
+    with patch(
+        "backend.main.format_diagnosis_markdown",
+        side_effect=TimeoutError("LLM request timed out"),
+    ):
+        with TestClient(app) as client:
+            client.app.state.model = mock_model
+            client.app.state.scaler = None
+            client.app.state.shap_explainer = None
+            client.app.state.class_names = None
+            client.app.state.prediction_type = "diagnosis"
+            response = client.post("/diagnose", json=VALID_PAYLOAD)
+
+    assert response.status_code == 200
+    body = response.json()
+    assert "### Diagnosis Summary" in body["markdown_metrics"]
+    assert "### Agronomic Action Matrix" in body["markdown_metrics"]
+    assert "### Key Sensor Drivers (SHAP)" in body["markdown_metrics"]
+
+
+def test_diagnose_image_valid_png_returns_real_prediction():
+    png_bytes = _make_png_bytes()
+    with TestClient(app) as client:
+        response = client.post(
+            "/diagnose-image",
+            files={"file": ("leaf.png", png_bytes, "image/png")},
+        )
+
+    assert response.status_code == 200
+    body = response.json()
+    assert isinstance(body["prediction"], str) and body["prediction"]
+    assert 0.0 <= body["confidence"] <= 1.0
+    assert len(body["probabilities"]) >= 3
+    assert abs(sum(body["probabilities"].values()) - 1.0) < 0.02
+    assert isinstance(body["is_low_confidence"], bool)
+    assert body["model_version"] == "best_agri_finetuned.keras"
+
+
+def test_diagnose_image_rejects_wrong_format_and_empty_and_oversize():
+    with TestClient(app) as client:
+        res_empty = client.post(
+            "/diagnose-image",
+            files={"file": ("empty.jpg", b"", "image/jpeg")},
+        )
+        assert res_empty.status_code == 400
+
+        res_text = client.post(
+            "/diagnose-image",
+            files={"file": ("fake.jpg", b"not an image", "image/jpeg")},
+        )
+        assert res_text.status_code == 400
+
+        gif_buf = io.BytesIO()
+        Image.new("RGB", (16, 16), (0, 0, 0)).save(gif_buf, format="GIF")
+        res_gif = client.post(
+            "/diagnose-image",
+            files={"file": ("anim.gif", gif_buf.getvalue(), "image/gif")},
+        )
+        assert res_gif.status_code == 415
+
+        oversize = b"0" * (MAX_IMAGE_BYTES + 1)
+        res_big = client.post(
+            "/diagnose-image",
+            files={"file": ("big.png", oversize, "image/png")},
+        )
+        assert res_big.status_code == 413
+
+
+def test_diagnose_image_returns_503_when_missing_model():
+    png_bytes = _make_png_bytes()
+    with TestClient(app) as client:
+        client.app.state.image_model = None
+        response = client.post(
+            "/diagnose-image",
+            files={"file": ("leaf.png", png_bytes, "image/png")},
+        )
+
+    assert response.status_code == 503
+    assert response.json()["detail"] == "Image model not loaded"
+
+
+def test_get_history_returns_persisted_logs():
+    sample_rows = [
+        {
+            "id": 1,
+            "created_at": datetime(2026, 12, 4, 12, 0, tzinfo=timezone.utc),
+            "prediction": "Healthy Crop",
+            "probabilities": {"Healthy Crop": 0.85, "Fungal Blight Surge": 0.15},
+            "truth_table_flags": [{"rule": "R1", "status": "TRUE"}],
+            "shap_drivers": [{"feature": "Moisture", "impact": 0.35}],
+            "markdown_report": "### Diagnosis Summary\n- **Primary Prediction:** Healthy Crop",
+            "input_payload": VALID_PAYLOAD,
+        }
+    ]
+    with patch("backend.main.list_diagnosis_logs", return_value=sample_rows) as mock_list:
+        with TestClient(app) as client:
+            response = client.get("/history?limit=10&offset=0")
+
+    assert response.status_code == 200
+    body = response.json()
+    assert body["total"] == 1
+    assert body["items"][0]["prediction"] == "Healthy Crop"
+    mock_list.assert_called_once_with(limit=10, offset=0)
+
+
+def test_cors_headers_on_preflight():
+    with TestClient(app) as client:
+        response = client.options(
+            "/diagnose",
+            headers={
+                "Origin": "http://localhost:5173",
+                "Access-Control-Request-Method": "POST",
+            },
+        )
+
+    assert response.status_code in (200, 204)
+    assert response.headers.get("access-control-allow-origin") == "http://localhost:5173"

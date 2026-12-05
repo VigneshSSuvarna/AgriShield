@@ -1,16 +1,35 @@
-﻿# Python cache
+# Python cache
 __pycache__/
 *.py[cod]
+.pytest_cache/
 
 # Virtual environments
 venv/
 .venv/
 
+# Environment secrets (keep .env.example)
+.env
+backend/.env
+frontend/.env
+
+# Keras cache
+backend/.keras/
+
+# Node / Frontend build
+node_modules/
+frontend/dist/
+
+# Logs & OS files
+*.log
+.DS_Store
+
+# IDE & tooling
+.idea/
+.vscode/
+repomix-output*.xml
+
 # Raw dataset
 data/raw/
-
-# VS Code
-.vscode/
 
 # Keep only the model used by the API
 models/*.keras
@@ -20,5 +39,3 @@ models/*.keras
 data/processed/tomato_errors.csv
 data/processed/tomato_error_samples.png
 
-# Temporary files
-.DS_Store

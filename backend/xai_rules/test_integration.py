@@ -1,7 +1,6 @@
 
 import unittest
-
-import test_counterfactual
+from backend.xai_rules import test_counterfactual
 
 from backend.xai_rules.truth_table import (
     evaluate_rules,

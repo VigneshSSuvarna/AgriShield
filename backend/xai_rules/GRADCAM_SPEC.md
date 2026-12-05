@@ -91,3 +91,17 @@ The visualization is saved as:
 `gradcam_result.png`
 
 Each execution currently overw
+
+## Integration Status
+
+Grad-CAM has been restored and tested through the
+standalone XAI API using the TensorFlow backend.
+
+The main backend uses a separate image classification
+pipeline with Keras and PyTorch.
+
+Production Grad-CAM integration with the main backend
+requires further compatibility testing.
+
+Grad-CAM highlights regions influencing model predictions.
+It does not independently confirm crop disease.
