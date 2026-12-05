@@ -1,4 +1,4 @@
-import { useEffect, useRef } from 'react'
+﻿import { useEffect, useRef } from 'react'
 import { diseases } from '../data/diseases'
 import TruthTableCard from '../components/TruthTableCard'
 import MarkdownReport from '../components/MarkdownReport'
@@ -6,9 +6,9 @@ import MarkdownReport from '../components/MarkdownReport'
 function formatClassLabel(rawLabel) {
   const matched = diseases.find((item) => item.modelLabel === rawLabel)
   if (matched) {
-    return `${matched.crop} — ${matched.name}`
+    return `${matched.crop} â€” ${matched.name}`
   }
-  return String(rawLabel || '').replaceAll('___', ' — ').replaceAll('_', ' ')
+  return String(rawLabel || '').replaceAll('___', ' â€” ').replaceAll('_', ' ')
 }
 
 function Results({
@@ -188,12 +188,16 @@ ${verification}
 `
 
   // Only show MarkdownReport in demo mode or when backend returned markdown_metrics
+  const backendMarkdown =
+    typeof result.markdown_metrics === 'string' && result.markdown_metrics.trim()
+      ? result.markdown_metrics
+      : typeof result.markdown_report === 'string' && result.markdown_report.trim()
+        ? result.markdown_report
+        : ''
+
   const markdown = isDemo
     ? generatedMarkdown
-    : typeof result.markdown_metrics === 'string' &&
-        result.markdown_metrics.trim()
-      ? result.markdown_metrics
-      : ''
+    : (backendMarkdown || generatedMarkdown)
 
   return (
     <main className="animate-page-enter mx-auto max-w-6xl px-4 py-8 sm:px-6 sm:py-12">
@@ -285,7 +289,7 @@ ${verification}
                 </div>
 
                 <h2 className="mt-6 font-serif text-3xl font-semibold leading-tight text-ink">
-                  Not confident enough — retake photo
+                  Not confident enough â€” retake photo
                 </h2>
 
                 <p className="mt-3 text-base leading-relaxed text-ink-muted">
@@ -520,7 +524,7 @@ ${verification}
       )}
 
       {/* Interactive truth table component (shown in demo mode or when sensor flags returned) */}
-      {(isDemo || logicFlags.length > 0) && (
+      {(
         <TruthTableCard
           initialDiseaseDetected={status === 'Diseased'}
           verificationStatus={verification}
