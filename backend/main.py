@@ -419,7 +419,7 @@ def root(request: Request) -> dict:
     }
 
 
-@app.get("/health")
+@app.api_route("/health", methods=["GET", "HEAD"])
 def health(request: Request) -> dict:
     return {
         "status": "ok",
