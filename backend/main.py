@@ -564,6 +564,14 @@ def diagnose(payload: DiagnoseRequest, request: Request) -> DiagnosisOutput:
         shap_available=shap_available,
     )
 
+@app.get("/")
+def root(request: Request) -> dict:
+    return {
+        "service": "AgriShield Diagnosis API",
+        "status": "ok",
+        "db_ready": getattr(request.app.state, "db_ready", False),
+    }
+
 
 @app.get("/history", response_model=DiagnosisHistoryResponse)
 def get_history(
@@ -580,3 +588,4 @@ def get_history(
             status_code=500,
             detail="Failed to retrieve diagnosis history from database.",
         ) from exc
+    
