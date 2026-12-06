@@ -21,7 +21,10 @@ def generate_gradcam(model, image_path):
 
     # Same preprocessing as predict.py
     image = tf.keras.utils.load_img(
-        image_path, target_size=IMAGE_SIZE
+            image_path,
+            target_size=IMAGE_SIZE,
+            color_mode="rgb",
+            interpolation="bilinear"
     )
 
     image_array = tf.keras.utils.img_to_array(image)
