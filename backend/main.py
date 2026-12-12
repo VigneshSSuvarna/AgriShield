@@ -5,6 +5,7 @@ import io
 import json
 import logging
 import os
+from threading import Lock
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
@@ -380,6 +381,9 @@ async def lifespan(app: FastAPI):
     app.state.class_names = None
     app.state.image_model = None
     app.state.image_class_names = None
+    with _gradcam_lock:
+        global _gradcam_service
+        _gradcam_service = None
     gc.collect()
 
 
@@ -457,7 +461,35 @@ def health(request: Request) -> dict:
         "shap_loaded": getattr(request.app.state, "shap_explainer", None) is not None,
         "image_model_loaded": getattr(request.app.state, "image_model", None) is not None,
     }
+_gradcam_lock = Lock()
+_gradcam_service = None
 
+
+def _generate_image_gradcam(batch, expected_label, expected_confidence):
+    global _gradcam_service
+
+    with _gradcam_lock:
+        if _gradcam_service is None:
+            from backend.xai_rules.gradcam_service import GradCAMService
+
+            _gradcam_service = GradCAMService()
+
+        result = _gradcam_service.generate_from_batch(batch)
+
+    if result["prediction"] != expected_label:
+        raise RuntimeError(
+            "Grad-CAM and ONNX predictions do not match"
+        )
+
+    if abs(result["confidence"] / 100 - expected_confidence) > 0.01:
+        raise RuntimeError(
+            "Grad-CAM and ONNX confidence scores do not match"
+        )
+
+    if not result["heatmap_nonzero"]:
+        raise RuntimeError("Grad-CAM returned an empty heatmap")
+
+    return result
 
 @app.post("/diagnose-image", response_model=ImageDiagnosisResponse)
 async def diagnose_image(
@@ -486,6 +518,9 @@ async def diagnose_image(
                 "Upload a clear leaf image of tomato, potato, or corn."
             ),
             classification_status="unsupported",
+            gradcam_available=False,
+            gradcam=None,
+            gradcam_message="Heatmap unavailable for unsupported images.",
         )
 
     def _run_image_pred() -> np.ndarray:
@@ -529,6 +564,9 @@ async def diagnose_image(
                 "The model is trained only on tomato, potato, and corn leaves."
             ),
             classification_status="unsupported",
+            gradcam_available=False,
+            gradcam=None,
+            gradcam_message="Heatmap unavailable for unsupported images.",
         )
 
     is_low_confidence = bool(top_conf < threshold)
@@ -574,6 +612,32 @@ async def diagnose_image(
     except Exception as exc:
         logger.warning("Failed to persist image diagnosis log: %s", exc)
 
+    gradcam_result = None
+    gradcam_message = None
+
+    if is_low_confidence:
+        gradcam_message = (
+            "Heatmap unavailable for uncertain predictions."
+        )
+
+    elif os.getenv("ENABLE_GRADCAM", "false").strip().lower() not in {"true", "1", "yes"}:
+        gradcam_message = "Grad-CAM is currently disabled."
+
+    else:
+        try:
+            gradcam_result = await asyncio.to_thread(
+                _generate_image_gradcam,
+                batch,
+                top_label,
+                float(top_conf),
+            )
+
+        except Exception as exc:
+            logger.warning("Grad-CAM generation failed: %s", exc)
+            gradcam_message = (
+                "Heatmap unavailable. Disease prediction is still available."
+            )
+
     return ImageDiagnosisResponse(
         prediction=top_label,
         confidence=round(float(top_conf), 4),
@@ -582,8 +646,10 @@ async def diagnose_image(
         model_version=model_version,
         message=message,
         classification_status=classification_status,
+        gradcam_available=gradcam_result is not None,
+        gradcam=gradcam_result,
+        gradcam_message=gradcam_message,
     )
-
 
 @app.post("/diagnose", response_model=DiagnoseResponse)
 def diagnose(payload: DiagnoseRequest, request: Request) -> DiagnosisOutput:
