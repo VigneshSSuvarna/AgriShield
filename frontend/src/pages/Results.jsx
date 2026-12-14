@@ -2,6 +2,7 @@
 import { diseases } from '../data/diseases'
 import TruthTableCard from '../components/TruthTableCard'
 import MarkdownReport from '../components/MarkdownReport'
+import GradCAMCard from '../components/GradCAMCard'
 
 function formatClassLabel(rawLabel) {
   const matched = diseases.find((item) => item.modelLabel === rawLabel)
@@ -468,6 +469,20 @@ ${verification}
             })}
           </ul>
         </section>
+      )}
+
+      {/* Grad-CAM Visual Explanation (shown for real backend image results) */}
+      {!isDemo && (
+        <GradCAMCard
+          image={image}
+          gradcam={result.gradcam}
+          gradcamAvailable={Boolean(result.gradcam_available)}
+          gradcamMessage={result.gradcam_message || ''}
+          isUnsupported={isUnsupported}
+          isLowConfidence={isLowConfidence}
+          diseaseName={diseaseName}
+          isHealthy={status === 'Healthy'}
+        />
       )}
 
       {/* Symptoms, Recommendations, and Cause (hidden when low-confidence) */}

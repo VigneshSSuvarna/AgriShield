@@ -77,6 +77,25 @@ class GradCAMService:
             .preprocess_input(image_array)
         )
 
+        return self.generate_from_batch(image_array)
+
+    def generate_from_batch(self, image_array):
+
+        start = time.perf_counter()
+
+        image_array = np.asarray(
+            image_array, dtype=np.float32
+        )
+
+        if image_array.shape != (1, 224, 224, 3):
+            raise ValueError("Invalid image batch shape")
+
+        if not np.isfinite(image_array).all():
+            raise ValueError("Invalid image batch values")
+
+        if image_array.min() < -1.0 or image_array.max() > 1.0:
+            raise ValueError("Image batch must be normalized to [-1, 1]")
+
         with tf.GradientTape() as tape:
 
             conv_outputs, features = self.feature_model(

@@ -65,6 +65,15 @@ class DiagnosisOutput(BaseModel):
 DiagnoseResponse = DiagnosisOutput
 
 
+class GradCAMResponse(BaseModel):
+    prediction: str
+    confidence: float = Field(ge=0, le=100)
+    heatmap: List[List[float]]
+    heatmap_shape: List[int]
+    heatmap_nonzero: bool
+    execution_time: float = Field(ge=0)
+
+
 class ImageDiagnosisResponse(BaseModel):
     prediction: str
     confidence: float
@@ -72,7 +81,14 @@ class ImageDiagnosisResponse(BaseModel):
     is_low_confidence: bool
     model_version: str
     message: Optional[str] = None
-    classification_status: Literal["healthy", "diseased", "unsupported", "uncertain"]
+    classification_status: Literal[
+        "healthy", "diseased", "unsupported", "uncertain"
+    ]
+
+    # Optional Grad-CAM explanation
+    gradcam_available: bool = False
+    gradcam: Optional[GradCAMResponse] = None
+    gradcam_message: Optional[str] = None
 
 
 class DiagnosisHistoryItem(BaseModel):
