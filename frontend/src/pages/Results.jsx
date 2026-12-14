@@ -1,7 +1,12 @@
 ﻿import { useEffect, useRef } from 'react'
 import { diseases } from '../data/diseases'
+import {
+  agronomicDisclaimer,
+  getMarketProducts,
+} from '../data/marketProducts'
 import TruthTableCard from '../components/TruthTableCard'
 import MarkdownReport from '../components/MarkdownReport'
+import RetailLocatorCard from '../components/RetailLocatorCard'
 
 function formatClassLabel(rawLabel) {
   const matched = diseases.find((item) => item.modelLabel === rawLabel)
@@ -217,6 +222,14 @@ ${verification}
   const markdown = isDemo
     ? generatedMarkdown
     : (backendMarkdown || generatedMarkdown)
+
+  const marketProducts = getMarketProducts({
+    prediction: result.prediction,
+    diseaseName,
+    crop: cropName,
+    sensorPrediction: result.sensor_prediction,
+    logicFlags,
+  })
 
   return (
     <main className="animate-page-enter mx-auto max-w-6xl px-4 py-8 sm:px-6 sm:py-12">
@@ -501,7 +514,7 @@ ${verification}
             <article className="rounded-lg border border-rule bg-paper-alt/60 p-5 sm:p-7">
 
               <h2 className="border-b border-rule pb-3 font-serif text-xl font-semibold text-ink">
-                Management Recommendations
+                Actionable Post-Diagnosis Farmer Guidance
               </h2>
 
               {recommendations.length > 0 ? (
@@ -535,6 +548,85 @@ ${verification}
 
           </section>
         </>
+      )}
+
+      {/* Market products and nearby agri-retail options */}
+      {!isLowConfidence && !isUnsupported && (
+        <section className="mt-8">
+          <div className="flex flex-wrap items-baseline justify-between gap-2 border-b border-rule pb-3">
+            <div>
+              <p className="font-mono text-[11px] uppercase tracking-wider text-accent">
+                Agri-Input Marketplace
+              </p>
+              <h2 className="mt-1 font-serif text-xl font-semibold text-ink">
+                Available Product Options
+              </h2>
+            </div>
+          </div>
+
+          <div className="mt-4 grid gap-4 md:grid-cols-2">
+            {marketProducts.map((product) => (
+              <article
+                key={`${product.name}-${product.activeIngredient}`}
+                className="rounded-lg border border-rule bg-card p-5"
+              >
+                <div className="flex flex-wrap items-start justify-between gap-3">
+                  <div>
+                    <span className="inline-flex rounded border border-accent/30 bg-accent-soft px-2.5 py-1 font-mono text-[10px] font-semibold uppercase tracking-wider text-accent">
+                      {product.category}
+                    </span>
+                    <h3 className="mt-3 font-serif text-lg font-semibold text-ink">
+                      {product.name}
+                    </h3>
+                  </div>
+                  <span className="rounded border border-rule bg-paper px-2.5 py-1 text-xs text-ink-muted">
+                    {product.type}
+                  </span>
+                </div>
+
+                <dl className="mt-4 grid grid-cols-2 gap-3 text-sm">
+                  <div>
+                    <dt className="font-mono text-[10px] uppercase text-ink-faint">
+                      Active ingredient
+                    </dt>
+                    <dd className="mt-1 text-ink">{product.activeIngredient}</dd>
+                  </div>
+                  <div>
+                    <dt className="font-mono text-[10px] uppercase text-ink-faint">
+                      Typical pack
+                    </dt>
+                    <dd className="mt-1 text-ink">{product.packSize}</dd>
+                  </div>
+                </dl>
+
+                <div className="mt-4 flex flex-wrap gap-2">
+                  {product.links.map((link) => (
+                    <a
+                      key={link.platform}
+                      href={link.url}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex items-center gap-1.5 rounded border border-rule-strong bg-paper px-3 py-2 text-xs font-semibold text-ink transition-colors hover:border-accent hover:text-accent"
+                    >
+                      {link.platform}
+                      <span aria-hidden="true">↗</span>
+                    </a>
+                  ))}
+                </div>
+              </article>
+            ))}
+          </div>
+
+          <p className="mt-4 rounded border border-caution/30 bg-caution-soft px-4 py-3 text-xs leading-relaxed text-ink">
+            <strong className="font-semibold">Agronomic disclaimer:</strong>{' '}
+            {agronomicDisclaimer}
+          </p>
+
+          <RetailLocatorCard
+            crop={cropName}
+            predictedLabel={diseaseName}
+          />
+        </section>
       )}
 
       {/* SHAP Drivers (only shown when sensors were submitted and SHAP succeeded) */}
