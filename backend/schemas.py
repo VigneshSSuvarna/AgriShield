@@ -53,6 +53,7 @@ DiagnoseRequest = SensorInput
 
 
 class DiagnosisOutput(BaseModel):
+    counterfactuals: list[dict] = []
     prediction: str
     probabilities: Dict[str, float]
     markdown_metrics: str

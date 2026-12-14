@@ -17,6 +17,7 @@ from PIL import Image, UnidentifiedImageError
 
 from backend.db import init_db, list_diagnosis_logs, save_diagnosis_log
 from backend.llm_formatter import format_diagnosis_markdown
+from backend.xai_rules.counterfactual import generate_actionable_adjustments
 from backend.llm_formatter.prompt_templates import assemble_markdown_report
 from backend.ml_engine.input_validation import (
     clamp_sensor_features,
@@ -709,6 +710,16 @@ def diagnose(payload: DiagnoseRequest, request: Request) -> DiagnosisOutput:
         thresholds=payload.thresholds,
     )
 
+    threshold_values = (
+        payload.thresholds.model_dump()
+        if hasattr(payload.thresholds, "model_dump")
+        else payload.thresholds or {}
+    )
+
+    counterfactuals = generate_actionable_adjustments(
+        sanitized_payload.model_dump(),
+        threshold_values,
+    )
     serialized_flags = [
         {
             "rule": flag.rule,
@@ -727,6 +738,7 @@ def diagnose(payload: DiagnoseRequest, request: Request) -> DiagnosisOutput:
     ]
 
     contract_data = {
+        "counterfactuals": counterfactuals,
         "prediction_type": getattr(request.app.state, "prediction_type", "diagnosis"),
         "prediction": prediction,
         "probabilities": probabilities,
@@ -758,6 +770,7 @@ def diagnose(payload: DiagnoseRequest, request: Request) -> DiagnosisOutput:
         logger.warning("Failed to persist diagnosis log: %s", exc)
 
     return DiagnosisOutput(
+        counterfactuals=counterfactuals,
         prediction=prediction,
         probabilities=probabilities,
         markdown_metrics=markdown_metrics,
