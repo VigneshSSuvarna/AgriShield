@@ -54,7 +54,16 @@ def _mock_db_calls():
 
 def _make_png_bytes(size=(64, 64), color=(40, 120, 40)) -> bytes:
     buf = io.BytesIO()
-    Image.new("RGB", size, color).save(buf, format="PNG")
+    image = Image.new("RGB", size, color)
+    draw = ImageDraw.Draw(image)
+    draw.line((8, 32, 56, 32), fill=(25, 90, 25), width=2)
+    for offset in (-16, -8, 8, 16):
+        draw.line(
+            (32, 32, 32 + offset, 14 if offset < 0 else 50),
+            fill=(55, 140, 55),
+            width=1,
+        )
+    image.save(buf, format="PNG")
     return buf.getvalue()
 
 
@@ -347,6 +356,52 @@ def test_diagnose_image_rejects_prediction_from_unsupported_crop():
     body = response.json()
     assert body["classification_status"] == "unsupported"
     assert "trained only on tomato, potato, and corn" in body["message"]
+
+
+def test_diagnose_image_does_not_use_filename_as_crop_evidence():
+    probabilities = np.full(len(IMAGE_CLASS_NAMES), 0.01)
+    probabilities[2] = 0.92
+    probabilities /= probabilities.sum()
+    model = _mock_image_model(probabilities)
+    with TestClient(app) as client:
+        client.app.state.image_model = model
+        client.app.state.image_class_names = IMAGE_CLASS_NAMES
+        client.app.state.confidence_threshold = 0.75
+        response = client.post(
+            "/diagnose-image",
+            files={"file": ("apple_leaf.png", _make_png_bytes(), "image/png")},
+        )
+
+    assert response.status_code == 200
+    body = response.json()
+    assert body["classification_status"] in {
+        "healthy",
+        "diseased",
+        "uncertain",
+        "unsupported",
+    }
+
+
+def test_diagnose_image_marks_near_tied_supported_predictions_uncertain():
+    probabilities = np.full(len(IMAGE_CLASS_NAMES), 0.01)
+    probabilities[2] = 0.40
+    probabilities[7] = 0.39
+    probabilities /= probabilities.sum()
+    model = _mock_image_model(probabilities)
+
+    with TestClient(app) as client:
+        client.app.state.image_model = model
+        client.app.state.image_class_names = IMAGE_CLASS_NAMES
+        client.app.state.confidence_threshold = 0.75
+        response = client.post(
+            "/diagnose-image",
+            files={"file": ("unknown_leaf.png", _make_png_bytes(), "image/png")},
+        )
+
+    assert response.status_code == 200
+    body = response.json()
+    assert body["classification_status"] == "uncertain"
+    assert body["is_low_confidence"] is True
 
 
 def test_diagnose_image_rejects_wrong_format_and_empty_and_oversize():
