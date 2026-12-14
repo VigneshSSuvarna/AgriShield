@@ -3,6 +3,7 @@ import { diseases } from '../data/diseases'
 import TruthTableCard from '../components/TruthTableCard'
 import MarkdownReport from '../components/MarkdownReport'
 import GradCAMCard from '../components/GradCAMCard'
+import CounterfactualCard from '../components/CounterfactualCard'
 
 function formatClassLabel(rawLabel) {
   const matched = diseases.find((item) => item.modelLabel === rawLabel)
@@ -575,6 +576,7 @@ ${verification}
         </section>
       )}
 
+      {!isDemo && <CounterfactualCard counterfactuals={result?.counterfactuals || []} />}
       {/* Interactive truth table component */}
       <TruthTableCard
         initialDiseaseDetected={status === 'Diseased'}
