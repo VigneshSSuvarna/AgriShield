@@ -6,7 +6,17 @@ export default function CounterfactualCard({
     !Array.isArray(counterfactuals) ||
     counterfactuals.length === 0
   ) {
-    return null
+    return (
+      <section className="rounded-lg border border-rule bg-card p-5 my-6">
+        <h2 className="text-xl font-semibold">
+          Counterfactual Remediation
+        </h2>
+        <p className="mt-2 text-sm">
+          No numeric adjustment could be calculated from the
+          available sensor thresholds.
+        </p>
+      </section>
+    )
   }
 
   return (

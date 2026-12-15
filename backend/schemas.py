@@ -53,7 +53,7 @@ DiagnoseRequest = SensorInput
 
 
 class DiagnosisOutput(BaseModel):
-    counterfactuals: list[dict] = []
+    counterfactuals: List[Dict[str, Any]] = Field(default_factory=list)
     prediction: str
     probabilities: Dict[str, float]
     markdown_metrics: str
@@ -90,6 +90,7 @@ class ImageDiagnosisResponse(BaseModel):
     gradcam_available: bool = False
     gradcam: Optional[GradCAMResponse] = None
     gradcam_message: Optional[str] = None
+    markdown_metrics: str = ""
 
 
 class DiagnosisHistoryItem(BaseModel):
