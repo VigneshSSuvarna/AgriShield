@@ -2,13 +2,10 @@ import hashlib
 import importlib.metadata
 import sys
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import numpy as np
-import optuna
 import pandas as pd
-from imblearn.over_sampling import SMOTE
-from imblearn.pipeline import Pipeline as ImbalancedPipeline
 from sklearn.ensemble import RandomForestClassifier, VotingClassifier
 from lightgbm import LGBMClassifier
 from sklearn.impute import SimpleImputer
@@ -16,6 +13,9 @@ from sklearn.model_selection import StratifiedKFold, cross_val_score, train_test
 from sklearn.pipeline import Pipeline
 from sklearn.preprocessing import StandardScaler
 from xgboost import XGBClassifier
+
+if TYPE_CHECKING:
+    import optuna
 
 
 ROOT = Path(__file__).resolve().parents[3]
@@ -186,6 +186,9 @@ def build_estimator(model_name: str, parameters: dict[str, Any] | None = None):
 
 
 def make_cv_pipeline(model_name: str, parameters: dict[str, Any]):
+    from imblearn.over_sampling import SMOTE
+    from imblearn.pipeline import Pipeline as ImbalancedPipeline
+
     return ImbalancedPipeline(
         steps=[
             ("imputer", SimpleImputer(strategy="median")),
@@ -201,7 +204,9 @@ def tune_one_model(
     X_train: pd.DataFrame,
     y_train: pd.Series,
     n_trials: int,
-) -> tuple[dict[str, Any], optuna.Study]:
+):
+    import optuna
+
     if n_trials < 1:
         raise ValueError("n_trials must be at least 1.")
 
@@ -306,11 +311,15 @@ def runtime_versions() -> dict[str, Any]:
         "lightgbm",
         "optuna",
     )
+    versions: dict[str, Any] = {}
+    for package in packages:
+        try:
+            versions[package] = importlib.metadata.version(package)
+        except importlib.metadata.PackageNotFoundError:
+            versions[package] = None
     return {
         "python": sys.version.split()[0],
-        "packages": {
-            package: importlib.metadata.version(package) for package in packages
-        },
+        "packages": versions,
     }
 
 
