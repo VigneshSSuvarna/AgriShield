@@ -1,6 +1,7 @@
 from contextlib import asynccontextmanager
 import asyncio
 import gc
+import importlib.util
 import io
 import json
 import logging
@@ -465,14 +466,40 @@ _gradcam_lock = Lock()
 _gradcam_service = None
 
 
+def _init_gradcam_service():
+    backend_pref = os.getenv("GRADCAM_BACKEND", "auto").strip().lower()
+    if backend_pref == "onnx":
+        from backend.xai_rules.onnx_gradcam import ONNXGradCAMService
+
+        return ONNXGradCAMService()
+
+    if backend_pref == "tensorflow":
+        from backend.xai_rules.gradcam_service import GradCAMService
+
+        return GradCAMService()
+
+    if importlib.util.find_spec("tensorflow") is not None:
+        try:
+            from backend.xai_rules.gradcam_service import GradCAMService
+
+            return GradCAMService()
+        except Exception as exc:
+            logger.warning(
+                "TensorFlow Grad-CAM init failed (%s); falling back to ONNX Grad-CAM.",
+                exc,
+            )
+
+    from backend.xai_rules.onnx_gradcam import ONNXGradCAMService
+
+    return ONNXGradCAMService()
+
+
 def _generate_image_gradcam(batch, expected_label, expected_confidence):
     global _gradcam_service
 
     with _gradcam_lock:
         if _gradcam_service is None:
-            from backend.xai_rules.gradcam_service import GradCAMService
-
-            _gradcam_service = GradCAMService()
+            _gradcam_service = _init_gradcam_service()
 
         result = _gradcam_service.generate_from_batch(batch)
 
@@ -620,7 +647,7 @@ async def diagnose_image(
             "Heatmap unavailable for uncertain predictions."
         )
 
-    elif os.getenv("ENABLE_GRADCAM", "false").strip().lower() not in {"true", "1", "yes"}:
+    elif os.getenv("ENABLE_GRADCAM", "true").strip().lower() not in {"true", "1", "yes"}:
         gradcam_message = "Grad-CAM is currently disabled."
 
     else:
@@ -637,6 +664,8 @@ async def diagnose_image(
             gradcam_message = (
                 "Heatmap unavailable. Disease prediction is still available."
             )
+        finally:
+            gc.collect()
 
     return ImageDiagnosisResponse(
         prediction=top_label,
