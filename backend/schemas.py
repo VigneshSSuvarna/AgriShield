@@ -1,4 +1,4 @@
-from datetime import datetime
+﻿from datetime import datetime
 import math
 from typing import Any, Dict, List, Literal, Optional
 
@@ -18,14 +18,14 @@ class ShapDriver(BaseModel):
 
 
 class SensorInput(BaseModel):
-    N: float
-    P: float
-    K: float
-    Soil_pH: float
-    Temp: float
-    Humidity: float
-    Moisture: float
-    Rainfall: float = 0.0
+    N: float = Field(..., ge=0.0, le=500.0, description="Soil Nitrogen (mg/kg)")
+    P: float = Field(..., ge=0.0, le=500.0, description="Soil Phosphorus (mg/kg)")
+    K: float = Field(..., ge=0.0, le=500.0, description="Soil Potassium (mg/kg)")
+    Soil_pH: float = Field(..., ge=0.0, le=14.0, description="Soil pH level")
+    Temp: float = Field(..., ge=-30.0, le=70.0, description="Temperature (°C)")
+    Humidity: float = Field(..., ge=0.0, le=100.0, description="Relative humidity (%)")
+    Moisture: float = Field(..., ge=0.0, le=100.0, description="Soil moisture (%)")
+    Rainfall: float = Field(default=0.0, ge=0.0, le=5000.0, description="Rainfall (mm)")
     water_depletion: Optional[float] = Field(None, ge=0.0, le=1.0)
     planned_actions: List[str] = Field(default_factory=list)
     n_requirement_confirmed: Optional[bool] = None
@@ -50,6 +50,7 @@ class SensorInput(BaseModel):
 
 
 DiagnoseRequest = SensorInput
+SensorDiagnosisRequest = SensorInput
 
 
 class DiagnosisOutput(BaseModel):
