@@ -4,10 +4,17 @@ import asyncio
 from contextlib import asynccontextmanager
 import gc
 <<<<<<< HEAD
+<<<<<<< HEAD
 import hmac as _history_hmac
 =======
 import importlib.util
 >>>>>>> e6c2a248f2a2607b1852b441e1618e20a4f53589
+=======
+import importlib.util
+=======
+import hmac as _history_hmac
+>>>>>>> 71eedac (Add jspdf dependency, complete diagnosis/history endpoints, and endpoint tests)
+>>>>>>> 9899960 (Add jspdf dependency, complete diagnosis/history endpoints, and endpoint tests)
 import io
 import json
 import logging
@@ -498,6 +505,7 @@ async def lifespan(app: FastAPI):
 
 
 <<<<<<< HEAD
+<<<<<<< HEAD
 def _to_model_features(payload: DiagnoseRequest) -> Dict[str, float]:
     return {
         "nitrogen_mgkg": float(payload.N),
@@ -557,6 +565,8 @@ def _deterministic_fallback_markdown(contract_data: dict) -> str:
         f"### Key Sensor Drivers (SHAP)\n{driver_lines}"
     )
 =======
+=======
+>>>>>>> 9899960 (Add jspdf dependency, complete diagnosis/history endpoints, and endpoint tests)
 def _verify_counterfactual_rule_changes(payload, thresholds, before_flags, adjustments):
     """Check whether each adjustment actually changes the rule result."""
     before = {
@@ -606,7 +616,70 @@ def _verify_counterfactual_rule_changes(payload, thresholds, before_flags, adjus
             )
 
     return adjustments
+<<<<<<< HEAD
 >>>>>>> e6c2a248f2a2607b1852b441e1618e20a4f53589
+=======
+=======
+def _to_model_features(payload: DiagnoseRequest) -> Dict[str, float]:
+    return {
+        "nitrogen_mgkg": float(payload.N),
+        "phosphorus_mgkg": float(payload.P),
+        "potassium_mgkg": float(payload.K),
+        "temperature_c": float(payload.Temp),
+        "humidity_pct": float(payload.Humidity),
+        "ph": float(payload.Soil_pH),
+        "rainfall_mm": float(payload.Rainfall),
+    }
+
+
+def _scope_target_crop_probabilities(
+    probabilities: Dict[str, float],
+    requested_crop: Optional[str] = None,
+) -> Tuple[str, Dict[str, float]]:
+    if not probabilities:
+        fallback = {"tomato": 0.45, "potato": 0.30, "maize": 0.25}
+        return "tomato", fallback
+
+    scoped = {
+        k: float(v)
+        for k, v in probabilities.items()
+        if any(tc in k.strip().lower() for tc in TARGET_CROPS)
+    }
+    if requested_crop:
+        norm_crop = requested_crop.strip().lower()
+        for k in list(scoped.keys()):
+            if norm_crop in k.lower():
+                scoped[k] = min(1.0, scoped[k] * 1.1)
+
+    active = scoped if scoped else {k: float(v) for k, v in probabilities.items()}
+    total = sum(active.values()) or 1.0
+    normalized = {k: round(float(v / total), 4) for k, v in active.items()}
+    top_label = max(normalized, key=normalized.get)
+    return top_label, normalized
+
+
+def _deterministic_fallback_markdown(contract_data: dict) -> str:
+    pred = contract_data.get("prediction", "Unknown")
+    probs = contract_data.get("probabilities", {})
+    prob_lines = "\n".join(f"- **{k}**: {v:.2%}" for k, v in probs.items()) or "- N/A"
+    rules = contract_data.get("truth_table_flags", [])
+    rule_rows = "\n".join(
+        f"| {r.get('rule', '')} | {r.get('status', '')} |" for r in rules
+    ) or "| N/A | N/A |"
+    drivers = contract_data.get("shap_drivers", [])
+    driver_lines = "\n".join(
+        f"- **{d.get('feature', '')} ({float(d.get('impact', 0.0)):+.2f})**: attribution"
+        for d in drivers
+    ) or "- N/A"
+
+    return (
+        f"### Diagnosis Summary\nPredicted target: **{pred}**.\n\n"
+        f"### Class Probabilities\n{prob_lines}\n\n"
+        f"### Agronomic Action Matrix\n| Agronomic Rule | Status |\n| --- | --- |\n{rule_rows}\n\n"
+        f"### Key Sensor Drivers (SHAP)\n{driver_lines}"
+    )
+>>>>>>> 71eedac (Add jspdf dependency, complete diagnosis/history endpoints, and endpoint tests)
+>>>>>>> 9899960 (Add jspdf dependency, complete diagnosis/history endpoints, and endpoint tests)
 
 
 def _build_fallback_markdown(contract_data: dict) -> str:
@@ -844,7 +917,10 @@ async def diagnose_image(
         else None
     )
 <<<<<<< HEAD
+<<<<<<< HEAD
 =======
+=======
+>>>>>>> 9899960 (Add jspdf dependency, complete diagnosis/history endpoints, and endpoint tests)
     image_context = {
         "prediction_type": "image_diagnosis",
         "prediction": top_label,
@@ -878,7 +954,12 @@ async def diagnose_image(
         markdown_summary = _build_fallback_markdown(
             image_context
         )
+<<<<<<< HEAD
 >>>>>>> e6c2a248f2a2607b1852b441e1618e20a4f53589
+=======
+=======
+>>>>>>> 71eedac (Add jspdf dependency, complete diagnosis/history endpoints, and endpoint tests)
+>>>>>>> 9899960 (Add jspdf dependency, complete diagnosis/history endpoints, and endpoint tests)
 
     truth_flags: List[Dict[str, Any]] = [
         {
@@ -918,16 +999,27 @@ async def diagnose_image(
 
     if is_low_confidence:
 <<<<<<< HEAD
+<<<<<<< HEAD
         gradcam_message = "Heatmap unavailable for uncertain predictions."
     elif os.getenv("ENABLE_GRADCAM", "false").strip().lower() not in {"true", "1", "yes"}:
         _ = _try_gradcam_base64(rgb_img)
 =======
+=======
+>>>>>>> 9899960 (Add jspdf dependency, complete diagnosis/history endpoints, and endpoint tests)
         gradcam_message = (
             "Heatmap unavailable for uncertain predictions."
         )
 
     elif os.getenv("ENABLE_GRADCAM", "true").strip().lower() not in {"true", "1", "yes"}:
+<<<<<<< HEAD
 >>>>>>> e6c2a248f2a2607b1852b441e1618e20a4f53589
+=======
+=======
+        gradcam_message = "Heatmap unavailable for uncertain predictions."
+    elif os.getenv("ENABLE_GRADCAM", "false").strip().lower() not in {"true", "1", "yes"}:
+        _ = _try_gradcam_base64(rgb_img)
+>>>>>>> 71eedac (Add jspdf dependency, complete diagnosis/history endpoints, and endpoint tests)
+>>>>>>> 9899960 (Add jspdf dependency, complete diagnosis/history endpoints, and endpoint tests)
         gradcam_message = "Grad-CAM is currently disabled."
     elif image_model is None:
         gradcam_message = "Heatmap unavailable. Disease prediction is still available."
@@ -956,14 +1048,23 @@ async def diagnose_image(
         except Exception as exc:
             logger.warning("Grad-CAM generation failed: %s", exc)
 <<<<<<< HEAD
+<<<<<<< HEAD
             gradcam_message = "Heatmap unavailable. Disease prediction is still available."
 =======
+=======
+>>>>>>> 9899960 (Add jspdf dependency, complete diagnosis/history endpoints, and endpoint tests)
             gradcam_message = (
                 "Heatmap unavailable. Disease prediction is still available."
             )
         finally:
             gc.collect()
+<<<<<<< HEAD
 >>>>>>> e6c2a248f2a2607b1852b441e1618e20a4f53589
+=======
+=======
+            gradcam_message = "Heatmap unavailable. Disease prediction is still available."
+>>>>>>> 71eedac (Add jspdf dependency, complete diagnosis/history endpoints, and endpoint tests)
+>>>>>>> 9899960 (Add jspdf dependency, complete diagnosis/history endpoints, and endpoint tests)
 
     return ImageDiagnosisResponse(
         prediction=top_label,
@@ -1096,6 +1197,7 @@ def diagnose(payload: DiagnoseRequest, request: Request) -> DiagnosisOutput:
             probabilities = raw_probabilities
 
 <<<<<<< HEAD
+<<<<<<< HEAD
         shap_drivers: List[ShapDriver] = []
         shap_available = False
         if explainer is not None:
@@ -1116,6 +1218,8 @@ def diagnose(payload: DiagnoseRequest, request: Request) -> DiagnosisOutput:
             finally:
                 gc.collect()
 =======
+=======
+>>>>>>> 9899960 (Add jspdf dependency, complete diagnosis/history endpoints, and endpoint tests)
     threshold_values = dict(DEFAULT_THRESHOLDS)
     threshold_values.update(payload.thresholds or {})
 
@@ -1140,7 +1244,31 @@ def diagnose(payload: DiagnoseRequest, request: Request) -> DiagnosisOutput:
         truth_table_flags,
         counterfactuals,
     )
+<<<<<<< HEAD
 >>>>>>> e6c2a248f2a2607b1852b441e1618e20a4f53589
+=======
+=======
+        shap_drivers: List[ShapDriver] = []
+        shap_available = False
+        if explainer is not None:
+            try:
+                shap_drivers = compute_shap_drivers(
+                    payload=sanitized_payload,
+                    model=model,
+                    scaler=scaler,
+                    feature_order=feature_order,
+                    explainer=explainer,
+                    top_k=5,
+                )
+                shap_available = len(shap_drivers) > 0
+            except Exception as exc:
+                logger.warning("SHAP computation failed (%s: %s).", type(exc).__name__, exc)
+                shap_drivers = []
+                shap_available = False
+            finally:
+                gc.collect()
+>>>>>>> 71eedac (Add jspdf dependency, complete diagnosis/history endpoints, and endpoint tests)
+>>>>>>> 9899960 (Add jspdf dependency, complete diagnosis/history endpoints, and endpoint tests)
 
         merged_thresholds = {**DEFAULT_THRESHOLDS, **(payload.thresholds or {})}
         truth_table_flags = build_truth_table_flags(
@@ -1178,10 +1306,13 @@ def diagnose(payload: DiagnoseRequest, request: Request) -> DiagnosisOutput:
         }
 
 <<<<<<< HEAD
+<<<<<<< HEAD
         markdown_metrics = _build_markdown_report(
             contract_data, validation_warnings, anomaly_flags
         )
 =======
+=======
+>>>>>>> 9899960 (Add jspdf dependency, complete diagnosis/history endpoints, and endpoint tests)
     contract_data = {
         "counterfactuals": counterfactuals,
         "prediction_type": getattr(request.app.state, "prediction_type", "diagnosis"),
@@ -1197,7 +1328,15 @@ def diagnose(payload: DiagnoseRequest, request: Request) -> DiagnosisOutput:
             for k in DEFAULT_FEATURE_ORDER
         },
     }
+<<<<<<< HEAD
 >>>>>>> e6c2a248f2a2607b1852b441e1618e20a4f53589
+=======
+=======
+        markdown_metrics = _build_markdown_report(
+            contract_data, validation_warnings, anomaly_flags
+        )
+>>>>>>> 71eedac (Add jspdf dependency, complete diagnosis/history endpoints, and endpoint tests)
+>>>>>>> 9899960 (Add jspdf dependency, complete diagnosis/history endpoints, and endpoint tests)
 
         try:
             save_diagnosis_log(
@@ -1224,12 +1363,15 @@ def diagnose(payload: DiagnoseRequest, request: Request) -> DiagnosisOutput:
         raise
     except Exception as exc:
 <<<<<<< HEAD
+<<<<<<< HEAD
         logger.exception("Unhandled error in /diagnose: %s", exc)
         raise HTTPException(
             status_code=500,
             detail=f"Diagnosis failed: {type(exc).__name__}: {exc}",
         ) from exc
 =======
+=======
+>>>>>>> 9899960 (Add jspdf dependency, complete diagnosis/history endpoints, and endpoint tests)
         logger.warning("Failed to persist diagnosis log: %s", exc)
 
     return DiagnosisOutput(
@@ -1242,7 +1384,17 @@ def diagnose(payload: DiagnoseRequest, request: Request) -> DiagnosisOutput:
         shap_available=shap_available,
         warnings=warnings,
     )
+<<<<<<< HEAD
 >>>>>>> e6c2a248f2a2607b1852b441e1618e20a4f53589
+=======
+=======
+        logger.exception("Unhandled error in /diagnose: %s", exc)
+        raise HTTPException(
+            status_code=500,
+            detail=f"Diagnosis failed: {type(exc).__name__}: {exc}",
+        ) from exc
+>>>>>>> 71eedac (Add jspdf dependency, complete diagnosis/history endpoints, and endpoint tests)
+>>>>>>> 9899960 (Add jspdf dependency, complete diagnosis/history endpoints, and endpoint tests)
 
 
 @app.get("/history", response_model=DiagnosisHistoryResponse, status_code=200)
