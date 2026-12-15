@@ -3,7 +3,11 @@ from __future__ import annotations
 import asyncio
 from contextlib import asynccontextmanager
 import gc
+<<<<<<< HEAD
 import hmac as _history_hmac
+=======
+import importlib.util
+>>>>>>> e6c2a248f2a2607b1852b441e1618e20a4f53589
 import io
 import json
 import logging
@@ -26,6 +30,7 @@ from backend.db import (
     save_diagnosis_log,
 )
 from backend.llm_formatter import format_diagnosis_markdown
+from backend.xai_rules.counterfactual import generate_actionable_adjustments
 from backend.llm_formatter.prompt_templates import assemble_markdown_report
 from backend.ml_engine.input_validation import (
     clamp_sensor_features,
@@ -44,7 +49,7 @@ from backend.schemas import (
 )
 from backend.shap_explainer import compute_shap_drivers
 from backend.xai_rules.ensemble_shap import EnsembleSHAP
-from backend.xai_rules.truth_table import build_truth_table_flags
+from backend.xai_rules.truth_table import build_truth_table_flags, DEFAULT_THRESHOLDS
 
 logger = logging.getLogger(__name__)
 
@@ -492,6 +497,7 @@ async def lifespan(app: FastAPI):
     gc.collect()
 
 
+<<<<<<< HEAD
 def _to_model_features(payload: DiagnoseRequest) -> Dict[str, float]:
     return {
         "nitrogen_mgkg": float(payload.N),
@@ -550,6 +556,57 @@ def _deterministic_fallback_markdown(contract_data: dict) -> str:
         f"### Agronomic Action Matrix\n| Agronomic Rule | Status |\n| --- | --- |\n{rule_rows}\n\n"
         f"### Key Sensor Drivers (SHAP)\n{driver_lines}"
     )
+=======
+def _verify_counterfactual_rule_changes(payload, thresholds, before_flags, adjustments):
+    """Check whether each adjustment actually changes the rule result."""
+    before = {
+        flag.rule.split(":", 1)[0]: flag.status
+        for flag in before_flags
+    }
+
+    for item in adjustments:
+        rule_id = item.get("rule_id")
+        feature = item.get("feature")
+        target = item.get("target_value")
+
+        item["rule_status_before"] = before.get(rule_id, "UNKNOWN")
+        item["rule_status_after"] = "UNKNOWN"
+        item["rule_flip_verified"] = False
+
+        if feature not in DEFAULT_FEATURE_ORDER or target is None:
+            continue
+
+        try:
+            changed = payload.model_copy(
+                update={feature: float(target)}
+            )
+            after_flags = build_truth_table_flags(
+                changed, "Unknown", thresholds
+            )
+            after = {
+                flag.rule.split(":", 1)[0]: flag.status
+                for flag in after_flags
+            }
+
+            item["rule_status_after"] = after.get(
+                rule_id, "UNKNOWN"
+            )
+
+            # TRUE means a condition is triggered.
+            # The safe-direction flip is TRUE -> FALSE.
+            item["rule_flip_verified"] = (
+                before.get(rule_id) == "TRUE"
+                and after.get(rule_id) == "FALSE"
+            )
+
+        except (TypeError, ValueError) as exc:
+            logger.warning(
+                "Rule verification unavailable for %s: %s",
+                rule_id, exc
+            )
+
+    return adjustments
+>>>>>>> e6c2a248f2a2607b1852b441e1618e20a4f53589
 
 
 def _build_fallback_markdown(contract_data: dict) -> str:
@@ -654,14 +711,40 @@ def health(request: Request) -> dict:
     }
 
 
+def _init_gradcam_service():
+    backend_pref = os.getenv("GRADCAM_BACKEND", "auto").strip().lower()
+    if backend_pref == "onnx":
+        from backend.xai_rules.onnx_gradcam import ONNXGradCAMService
+
+        return ONNXGradCAMService()
+
+    if backend_pref == "tensorflow":
+        from backend.xai_rules.gradcam_service import GradCAMService
+
+        return GradCAMService()
+
+    if importlib.util.find_spec("tensorflow") is not None:
+        try:
+            from backend.xai_rules.gradcam_service import GradCAMService
+
+            return GradCAMService()
+        except Exception as exc:
+            logger.warning(
+                "TensorFlow Grad-CAM init failed (%s); falling back to ONNX Grad-CAM.",
+                exc,
+            )
+
+    from backend.xai_rules.onnx_gradcam import ONNXGradCAMService
+
+    return ONNXGradCAMService()
+
+
 def _generate_image_gradcam(batch, expected_label, expected_confidence):
     global _gradcam_service
 
     with _gradcam_lock:
         if _gradcam_service is None:
-            from backend.xai_rules.gradcam_service import GradCAMService
-
-            _gradcam_service = GradCAMService()
+            _gradcam_service = _init_gradcam_service()
 
         result = _gradcam_service.generate_from_batch(batch)
 
@@ -760,6 +843,42 @@ async def diagnose_image(
         if is_low_confidence
         else None
     )
+<<<<<<< HEAD
+=======
+    image_context = {
+        "prediction_type": "image_diagnosis",
+        "prediction": top_label,
+        "confidence": round(float(top_conf), 4),
+        "probabilities": probabilities,
+        "classification_status": classification_status,
+        "model_version": model_version,
+        "crop": top_label.split("___", 1)[0],
+        "truth_table_flags": [],
+        "shap_drivers": [],
+        "counterfactuals": [],
+        "warnings": [message] if message else [],
+    }
+
+    try:
+        markdown_summary, _ = await asyncio.to_thread(
+            format_diagnosis_markdown,
+            image_context,
+        )
+
+        if not markdown_summary or not markdown_summary.strip():
+            markdown_summary = _build_fallback_markdown(
+                image_context
+            )
+
+    except Exception as exc:
+        logger.warning(
+            "Image report fallback (%s).",
+            type(exc).__name__,
+        )
+        markdown_summary = _build_fallback_markdown(
+            image_context
+        )
+>>>>>>> e6c2a248f2a2607b1852b441e1618e20a4f53589
 
     truth_flags: List[Dict[str, Any]] = [
         {
@@ -798,9 +917,17 @@ async def diagnose_image(
     gradcam_message = None
 
     if is_low_confidence:
+<<<<<<< HEAD
         gradcam_message = "Heatmap unavailable for uncertain predictions."
     elif os.getenv("ENABLE_GRADCAM", "false").strip().lower() not in {"true", "1", "yes"}:
         _ = _try_gradcam_base64(rgb_img)
+=======
+        gradcam_message = (
+            "Heatmap unavailable for uncertain predictions."
+        )
+
+    elif os.getenv("ENABLE_GRADCAM", "true").strip().lower() not in {"true", "1", "yes"}:
+>>>>>>> e6c2a248f2a2607b1852b441e1618e20a4f53589
         gradcam_message = "Grad-CAM is currently disabled."
     elif image_model is None:
         gradcam_message = "Heatmap unavailable. Disease prediction is still available."
@@ -828,7 +955,15 @@ async def diagnose_image(
             )
         except Exception as exc:
             logger.warning("Grad-CAM generation failed: %s", exc)
+<<<<<<< HEAD
             gradcam_message = "Heatmap unavailable. Disease prediction is still available."
+=======
+            gradcam_message = (
+                "Heatmap unavailable. Disease prediction is still available."
+            )
+        finally:
+            gc.collect()
+>>>>>>> e6c2a248f2a2607b1852b441e1618e20a4f53589
 
     return ImageDiagnosisResponse(
         prediction=top_label,
@@ -838,6 +973,7 @@ async def diagnose_image(
         model_version=model_version,
         message=message,
         classification_status=classification_status,
+        markdown_metrics=markdown_summary,
         gradcam_available=gradcam_result is not None,
         gradcam=gradcam_result,
         gradcam_message=gradcam_message,
@@ -853,7 +989,82 @@ def diagnose(payload: DiagnoseRequest, request: Request) -> DiagnosisOutput:
     class_names = getattr(request.app.state, "class_names", None)
 
     if model is None:
-        raise HTTPException(status_code=503, detail="Model not loaded")
+        sensor_values = payload.model_dump()
+
+        # Use identical thresholds for rules and counterfactuals.
+        threshold_values = dict(DEFAULT_THRESHOLDS)
+        threshold_values.update({
+            "N_CRITICAL": 30,
+            "P_CRITICAL": 20,
+            "K_CRITICAL": 25,
+            "M_WATERLOGGING": 80,
+            "PH_MIN_CROP": 5.5,
+            "PH_MAX_CROP": 7.0,
+            "T_MAX_CROP": 34,
+            "M_STRESS_CROP": 20,
+        })
+        threshold_values.update(payload.thresholds or {})
+
+        rule_flags = build_truth_table_flags(
+            payload=payload,
+            prediction="Unknown",
+            thresholds=threshold_values,
+        )
+
+        serialized_rules = [
+            flag.model_dump(exclude_none=True)
+            for flag in rule_flags
+        ]
+
+        adjustments = generate_actionable_adjustments(
+            sensor_values,
+            threshold_values,
+            serialized_rules,
+        )
+
+        adjustments = _verify_counterfactual_rule_changes(
+            payload,
+            threshold_values,
+            rule_flags,
+            adjustments,
+        )
+
+        warning = (
+            "Sensor ML model not loaded. This is a rule-based "
+            "sensor review only; no ML prediction or SHAP "
+            "explanation is available."
+        )
+
+        warning += " Example demonstration thresholds were used; verify crop-specific limits before field use."
+
+        report_data = {
+            "prediction_type": "sensor_rule_review",
+            "prediction": "Sensor-only rule review (ML unavailable)",
+            "probabilities": {},
+            "truth_table_flags": serialized_rules,
+            "shap_drivers": [],
+            "counterfactuals": adjustments,
+            "sensor_readings": {
+                k: sensor_values.get(k)
+                for k in DEFAULT_FEATURE_ORDER
+            },
+            "warnings": [warning],
+        }
+
+        markdown_metrics, _ = format_diagnosis_markdown(
+            report_data
+        )
+
+        return DiagnosisOutput(
+            prediction=report_data["prediction"],
+            probabilities={},
+            markdown_metrics=markdown_metrics,
+            truth_table_flags=rule_flags,
+            shap_drivers=[],
+            shap_available=False,
+            warnings=[warning],
+            counterfactuals=adjustments,
+        )
 
     try:
         sanitized_values, validation_warnings = clamp_sensor_features(
@@ -884,6 +1095,7 @@ def diagnose(payload: DiagnoseRequest, request: Request) -> DiagnosisOutput:
         else:
             probabilities = raw_probabilities
 
+<<<<<<< HEAD
         shap_drivers: List[ShapDriver] = []
         shap_available = False
         if explainer is not None:
@@ -903,6 +1115,32 @@ def diagnose(payload: DiagnoseRequest, request: Request) -> DiagnosisOutput:
                 shap_available = False
             finally:
                 gc.collect()
+=======
+    threshold_values = dict(DEFAULT_THRESHOLDS)
+    threshold_values.update(payload.thresholds or {})
+
+    truth_table_flags = build_truth_table_flags(
+        payload=sanitized_payload,
+        prediction=prediction,
+        thresholds=threshold_values,
+    )
+
+    counterfactuals = generate_actionable_adjustments(
+        sanitized_payload.model_dump(),
+        threshold_values,
+        [
+            flag.model_dump(exclude_none=True)
+            for flag in truth_table_flags
+        ],
+    )
+
+    counterfactuals = _verify_counterfactual_rule_changes(
+        sanitized_payload,
+        threshold_values,
+        truth_table_flags,
+        counterfactuals,
+    )
+>>>>>>> e6c2a248f2a2607b1852b441e1618e20a4f53589
 
         merged_thresholds = {**DEFAULT_THRESHOLDS, **(payload.thresholds or {})}
         truth_table_flags = build_truth_table_flags(
@@ -939,9 +1177,27 @@ def diagnose(payload: DiagnoseRequest, request: Request) -> DiagnosisOutput:
             "shap_drivers": serialized_drivers,
         }
 
+<<<<<<< HEAD
         markdown_metrics = _build_markdown_report(
             contract_data, validation_warnings, anomaly_flags
         )
+=======
+    contract_data = {
+        "counterfactuals": counterfactuals,
+        "prediction_type": getattr(request.app.state, "prediction_type", "diagnosis"),
+        "prediction": prediction,
+        "probabilities": probabilities,
+        "warnings": warnings,
+        "truth_table_flags": [
+            {"rule": flag.rule, "status": flag.status} for flag in truth_table_flags
+        ],
+        "shap_drivers": serialized_drivers,
+        "sensor_readings": {
+            k: getattr(sanitized_payload, k, None)
+            for k in DEFAULT_FEATURE_ORDER
+        },
+    }
+>>>>>>> e6c2a248f2a2607b1852b441e1618e20a4f53589
 
         try:
             save_diagnosis_log(
@@ -967,11 +1223,26 @@ def diagnose(payload: DiagnoseRequest, request: Request) -> DiagnosisOutput:
     except HTTPException:
         raise
     except Exception as exc:
+<<<<<<< HEAD
         logger.exception("Unhandled error in /diagnose: %s", exc)
         raise HTTPException(
             status_code=500,
             detail=f"Diagnosis failed: {type(exc).__name__}: {exc}",
         ) from exc
+=======
+        logger.warning("Failed to persist diagnosis log: %s", exc)
+
+    return DiagnosisOutput(
+        counterfactuals=counterfactuals,
+        prediction=prediction,
+        probabilities=probabilities,
+        markdown_metrics=markdown_metrics,
+        truth_table_flags=truth_table_flags,
+        shap_drivers=shap_drivers,
+        shap_available=shap_available,
+        warnings=warnings,
+    )
+>>>>>>> e6c2a248f2a2607b1852b441e1618e20a4f53589
 
 
 @app.get("/history", response_model=DiagnosisHistoryResponse, status_code=200)

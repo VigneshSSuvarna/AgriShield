@@ -283,3 +283,80 @@ def test_diagnose_image_real_onnx_and_gradcam_end_to_end(monkeypatch):
     assert body["gradcam"]["heatmap_shape"] == [7, 7]
     assert body["gradcam"]["heatmap_nonzero"] is True
     assert body["gradcam_message"] is None
+
+
+def test_diagnose_image_falls_back_to_onnx_gradcam_without_tensorflow(monkeypatch):
+    sample_image = (
+        Path(__file__).resolve().parents[2]
+        / "frontend"
+        / "public"
+        / "images"
+        / "corn_common_rust.JPG"
+    )
+    if not sample_image.exists():
+        pytest.skip("Sample leaf image not found")
+
+    monkeypatch.delenv("ENABLE_GRADCAM", raising=False)
+    monkeypatch.setenv("GRADCAM_BACKEND", "auto")
+
+    orig_find_spec = backend_main.importlib.util.find_spec
+
+    def _no_tf_find_spec(name, *args, **kwargs):
+        if name == "tensorflow":
+            return None
+        return orig_find_spec(name, *args, **kwargs)
+
+    monkeypatch.setattr(backend_main.importlib.util, "find_spec", _no_tf_find_spec)
+
+    with TestClient(app) as client:
+        res = client.post(
+            "/diagnose-image",
+            files={
+                "file": (
+                    "corn_common_rust.JPG",
+                    sample_image.read_bytes(),
+                    "image/jpeg",
+                )
+            },
+        )
+
+    assert res.status_code == 200
+    body = res.json()
+    assert body["classification_status"] == "diseased"
+    assert body["prediction"] == "Corn_(maize)___Common_rust_"
+    assert body["gradcam_available"] is True
+    assert body["gradcam"] is not None
+    assert body["gradcam"]["prediction"] == body["prediction"]
+    assert abs(body["gradcam"]["confidence"] / 100.0 - body["confidence"]) <= 0.01
+    assert body["gradcam"]["heatmap_shape"] == [7, 7]
+    assert body["gradcam"]["heatmap_nonzero"] is True
+    assert body["gradcam_message"] is None
+
+
+def test_onnx_gradcam_matches_tensorflow_gradcam():
+    sample_image = (
+        Path(__file__).resolve().parents[2]
+        / "frontend"
+        / "public"
+        / "images"
+        / "corn_common_rust.JPG"
+    )
+    if not sample_image.exists():
+        pytest.skip("Sample leaf image not found")
+
+    from backend.xai_rules.gradcam_service import GradCAMService
+    from backend.xai_rules.onnx_gradcam import ONNXGradCAMService
+
+    batch = backend_main._preprocess_leaf_image(sample_image.read_bytes())
+    tf_res = GradCAMService().generate_from_batch(batch)
+    onnx_res = ONNXGradCAMService().generate_from_batch(batch)
+
+    assert onnx_res["prediction"] == tf_res["prediction"]
+    assert abs(onnx_res["confidence"] - tf_res["confidence"]) <= 0.05
+    diff = np.max(
+        np.abs(
+            np.asarray(onnx_res["heatmap"], dtype=np.float32)
+            - np.asarray(tf_res["heatmap"], dtype=np.float32)
+        )
+    )
+    assert float(diff) < 1e-3
