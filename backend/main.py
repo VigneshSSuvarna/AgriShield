@@ -18,6 +18,7 @@ from PIL import Image, UnidentifiedImageError
 
 from backend.db import init_db, list_diagnosis_logs, save_diagnosis_log
 from backend.llm_formatter import format_diagnosis_markdown
+from backend.xai_rules.counterfactual import generate_actionable_adjustments
 from backend.llm_formatter.prompt_templates import assemble_markdown_report
 from backend.ml_engine.input_validation import (
     clamp_sensor_features,
@@ -35,7 +36,7 @@ from backend.schemas import (
 )
 from backend.shap_explainer import compute_shap_drivers
 from backend.xai_rules.ensemble_shap import EnsembleSHAP
-from backend.xai_rules.truth_table import build_truth_table_flags
+from backend.xai_rules.truth_table import build_truth_table_flags, DEFAULT_THRESHOLDS
 
 logger = logging.getLogger(__name__)
 
@@ -388,6 +389,57 @@ async def lifespan(app: FastAPI):
     gc.collect()
 
 
+def _verify_counterfactual_rule_changes(payload, thresholds, before_flags, adjustments):
+    """Check whether each adjustment actually changes the rule result."""
+    before = {
+        flag.rule.split(":", 1)[0]: flag.status
+        for flag in before_flags
+    }
+
+    for item in adjustments:
+        rule_id = item.get("rule_id")
+        feature = item.get("feature")
+        target = item.get("target_value")
+
+        item["rule_status_before"] = before.get(rule_id, "UNKNOWN")
+        item["rule_status_after"] = "UNKNOWN"
+        item["rule_flip_verified"] = False
+
+        if feature not in DEFAULT_FEATURE_ORDER or target is None:
+            continue
+
+        try:
+            changed = payload.model_copy(
+                update={feature: float(target)}
+            )
+            after_flags = build_truth_table_flags(
+                changed, "Unknown", thresholds
+            )
+            after = {
+                flag.rule.split(":", 1)[0]: flag.status
+                for flag in after_flags
+            }
+
+            item["rule_status_after"] = after.get(
+                rule_id, "UNKNOWN"
+            )
+
+            # TRUE means a condition is triggered.
+            # The safe-direction flip is TRUE -> FALSE.
+            item["rule_flip_verified"] = (
+                before.get(rule_id) == "TRUE"
+                and after.get(rule_id) == "FALSE"
+            )
+
+        except (TypeError, ValueError) as exc:
+            logger.warning(
+                "Rule verification unavailable for %s: %s",
+                rule_id, exc
+            )
+
+    return adjustments
+
+
 def _build_fallback_markdown(contract_data: dict) -> str:
     """Generate a deterministic prediction report."""
     prediction = contract_data.get("prediction", "Unknown")
@@ -614,12 +666,39 @@ async def diagnose_image(
         if is_low_confidence
         else None
     )
-    markdown_summary = (
-        f"### Leaf Image Diagnosis\n"
-        f"- **Primary Prediction:** {top_label} ({top_conf * 100:.1f}% confidence)\n"
-        f"- **Model Version:** {model_version}\n"
-        f"- **Status:** {message or classification_status.title()}"
-    )
+    image_context = {
+        "prediction_type": "image_diagnosis",
+        "prediction": top_label,
+        "confidence": round(float(top_conf), 4),
+        "probabilities": probabilities,
+        "classification_status": classification_status,
+        "model_version": model_version,
+        "crop": top_label.split("___", 1)[0],
+        "truth_table_flags": [],
+        "shap_drivers": [],
+        "counterfactuals": [],
+        "warnings": [message] if message else [],
+    }
+
+    try:
+        markdown_summary, _ = await asyncio.to_thread(
+            format_diagnosis_markdown,
+            image_context,
+        )
+
+        if not markdown_summary or not markdown_summary.strip():
+            markdown_summary = _build_fallback_markdown(
+                image_context
+            )
+
+    except Exception as exc:
+        logger.warning(
+            "Image report fallback (%s).",
+            type(exc).__name__,
+        )
+        markdown_summary = _build_fallback_markdown(
+            image_context
+        )
 
     try:
         save_diagnosis_log(
@@ -675,6 +754,7 @@ async def diagnose_image(
         model_version=model_version,
         message=message,
         classification_status=classification_status,
+        markdown_metrics=markdown_summary,
         gradcam_available=gradcam_result is not None,
         gradcam=gradcam_result,
         gradcam_message=gradcam_message,
@@ -689,7 +769,82 @@ def diagnose(payload: DiagnoseRequest, request: Request) -> DiagnosisOutput:
     class_names = getattr(request.app.state, "class_names", None)
 
     if model is None:
-        raise HTTPException(status_code=503, detail="Model not loaded")
+        sensor_values = payload.model_dump()
+
+        # Use identical thresholds for rules and counterfactuals.
+        threshold_values = dict(DEFAULT_THRESHOLDS)
+        threshold_values.update({
+            "N_CRITICAL": 30,
+            "P_CRITICAL": 20,
+            "K_CRITICAL": 25,
+            "M_WATERLOGGING": 80,
+            "PH_MIN_CROP": 5.5,
+            "PH_MAX_CROP": 7.0,
+            "T_MAX_CROP": 34,
+            "M_STRESS_CROP": 20,
+        })
+        threshold_values.update(payload.thresholds or {})
+
+        rule_flags = build_truth_table_flags(
+            payload=payload,
+            prediction="Unknown",
+            thresholds=threshold_values,
+        )
+
+        serialized_rules = [
+            flag.model_dump(exclude_none=True)
+            for flag in rule_flags
+        ]
+
+        adjustments = generate_actionable_adjustments(
+            sensor_values,
+            threshold_values,
+            serialized_rules,
+        )
+
+        adjustments = _verify_counterfactual_rule_changes(
+            payload,
+            threshold_values,
+            rule_flags,
+            adjustments,
+        )
+
+        warning = (
+            "Sensor ML model not loaded. This is a rule-based "
+            "sensor review only; no ML prediction or SHAP "
+            "explanation is available."
+        )
+
+        warning += " Example demonstration thresholds were used; verify crop-specific limits before field use."
+
+        report_data = {
+            "prediction_type": "sensor_rule_review",
+            "prediction": "Sensor-only rule review (ML unavailable)",
+            "probabilities": {},
+            "truth_table_flags": serialized_rules,
+            "shap_drivers": [],
+            "counterfactuals": adjustments,
+            "sensor_readings": {
+                k: sensor_values.get(k)
+                for k in DEFAULT_FEATURE_ORDER
+            },
+            "warnings": [warning],
+        }
+
+        markdown_metrics, _ = format_diagnosis_markdown(
+            report_data
+        )
+
+        return DiagnosisOutput(
+            prediction=report_data["prediction"],
+            probabilities={},
+            markdown_metrics=markdown_metrics,
+            truth_table_flags=rule_flags,
+            shap_drivers=[],
+            shap_available=False,
+            warnings=[warning],
+            counterfactuals=adjustments,
+        )
 
     sanitized_values, warnings = clamp_sensor_features(
         payload.model_dump(), feature_order
@@ -732,10 +887,29 @@ def diagnose(payload: DiagnoseRequest, request: Request) -> DiagnosisOutput:
         finally:
             gc.collect()
 
+    threshold_values = dict(DEFAULT_THRESHOLDS)
+    threshold_values.update(payload.thresholds or {})
+
     truth_table_flags = build_truth_table_flags(
         payload=sanitized_payload,
         prediction=prediction,
-        thresholds=payload.thresholds,
+        thresholds=threshold_values,
+    )
+
+    counterfactuals = generate_actionable_adjustments(
+        sanitized_payload.model_dump(),
+        threshold_values,
+        [
+            flag.model_dump(exclude_none=True)
+            for flag in truth_table_flags
+        ],
+    )
+
+    counterfactuals = _verify_counterfactual_rule_changes(
+        sanitized_payload,
+        threshold_values,
+        truth_table_flags,
+        counterfactuals,
     )
 
     serialized_flags = [
@@ -756,6 +930,7 @@ def diagnose(payload: DiagnoseRequest, request: Request) -> DiagnosisOutput:
     ]
 
     contract_data = {
+        "counterfactuals": counterfactuals,
         "prediction_type": getattr(request.app.state, "prediction_type", "diagnosis"),
         "prediction": prediction,
         "probabilities": probabilities,
@@ -764,6 +939,10 @@ def diagnose(payload: DiagnoseRequest, request: Request) -> DiagnosisOutput:
             {"rule": flag.rule, "status": flag.status} for flag in truth_table_flags
         ],
         "shap_drivers": serialized_drivers,
+        "sensor_readings": {
+            k: getattr(sanitized_payload, k, None)
+            for k in DEFAULT_FEATURE_ORDER
+        },
     }
 
     try:
@@ -787,6 +966,7 @@ def diagnose(payload: DiagnoseRequest, request: Request) -> DiagnosisOutput:
         logger.warning("Failed to persist diagnosis log: %s", exc)
 
     return DiagnosisOutput(
+        counterfactuals=counterfactuals,
         prediction=prediction,
         probabilities=probabilities,
         markdown_metrics=markdown_metrics,
