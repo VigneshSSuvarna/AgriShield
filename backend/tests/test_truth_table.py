@@ -3,9 +3,39 @@
 import unittest
 
 try:
-    from backend.xai_rules.truth_table import evaluate_rules, generate_truth_table
+    from backend.xai_rules.truth_table import (
+        FALSE,
+        TRUE,
+        UNKNOWN,
+        evaluate_all_rules,
+        evaluate_rule,
+        evaluate_rules,
+        generate_truth_table,
+        identify_active_rules,
+        identify_blocked_rules,
+        identify_unknown_rules,
+        logic_and,
+        logic_not,
+        logic_or,
+        to_three_valued,
+    )
 except ModuleNotFoundError:
-    from truth_table import evaluate_rules, generate_truth_table
+    from truth_table import (
+        FALSE,
+        TRUE,
+        UNKNOWN,
+        evaluate_all_rules,
+        evaluate_rule,
+        evaluate_rules,
+        generate_truth_table,
+        identify_active_rules,
+        identify_blocked_rules,
+        identify_unknown_rules,
+        logic_and,
+        logic_not,
+        logic_or,
+        to_three_valued,
+    )
 
 
 class TestTruthTable(unittest.TestCase):
@@ -101,6 +131,55 @@ class TestTruthTable(unittest.TestCase):
         self.assertEqual(len(table), 512)
         active_rows = [r for r in table if r["is_current_state"] is True]
         self.assertEqual(len(active_rows), 1)
+
+    def test_three_valued_operators_and_unknown_safety(self):
+        self.assertEqual(logic_and(TRUE, TRUE), TRUE)
+        self.assertEqual(logic_and(TRUE, FALSE), FALSE)
+        self.assertEqual(logic_and(TRUE, UNKNOWN), UNKNOWN)
+        self.assertEqual(logic_and(FALSE, UNKNOWN), FALSE)
+        self.assertEqual(logic_and(UNKNOWN, FALSE), FALSE)
+        self.assertEqual(logic_and(UNKNOWN, UNKNOWN), UNKNOWN)
+
+        self.assertEqual(logic_or(TRUE, FALSE), TRUE)
+        self.assertEqual(logic_or(TRUE, UNKNOWN), TRUE)
+        self.assertEqual(logic_or(UNKNOWN, TRUE), TRUE)
+        self.assertEqual(logic_or(FALSE, UNKNOWN), UNKNOWN)
+        self.assertEqual(logic_or(UNKNOWN, UNKNOWN), UNKNOWN)
+
+        self.assertEqual(logic_not(TRUE), FALSE)
+        self.assertEqual(logic_not(FALSE), TRUE)
+        self.assertEqual(logic_not(UNKNOWN), UNKNOWN)
+
+        # Prevent Python truthiness from coercing "UNKNOWN" or arbitrary values
+        self.assertEqual(to_three_valued("UNKNOWN"), UNKNOWN)
+        self.assertEqual(to_three_valued("yes"), UNKNOWN)
+        self.assertEqual(to_three_valued(None), UNKNOWN)
+        self.assertEqual(to_three_valued(1), UNKNOWN)
+
+    def test_false_and_unknown_evaluates_to_false_on_rule(self):
+        data = dict(self.data)
+        data["N"] = 50.0  # N < 20 is FALSE
+        del data["N_REQUIREMENT_CONFIRMED"]  # flag is UNKNOWN
+        detail = evaluate_rule("R1", data, self.thresholds)
+        self.assertEqual(detail["status"], FALSE)
+        self.assertIn("FALSE", detail["explanation"])
+
+    def test_evaluate_all_rules_classifies_active_blocked_unknown(self):
+        data = dict(self.data)
+        del data["DISEASE_CONFIRMED"]  # makes R10 UNKNOWN
+        structured = evaluate_all_rules(data, self.thresholds)
+
+        self.assertEqual(
+            structured["active_rules"],
+            ["R1", "R2", "R3", "R4", "R6", "R8"],
+        )
+        self.assertEqual(structured["blocked_rules"], ["R5", "R7", "R9"])
+        self.assertEqual(structured["unknown_rules"], ["R10"])
+        self.assertEqual(identify_active_rules(structured), structured["active_rules"])
+        self.assertEqual(identify_blocked_rules(structured), structured["blocked_rules"])
+        self.assertEqual(identify_unknown_rules(structured), structured["unknown_rules"])
+        self.assertIn("explanation", structured["rule_details"]["R1"])
+        self.assertIn("conditions", structured["rule_details"]["R1"])
 
 
 if __name__ == "__main__":
