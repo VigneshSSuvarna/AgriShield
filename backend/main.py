@@ -3,18 +3,9 @@ from __future__ import annotations
 import asyncio
 from contextlib import asynccontextmanager
 import gc
-<<<<<<< HEAD
-<<<<<<< HEAD
 import hmac as _history_hmac
-=======
+import importlib
 import importlib.util
->>>>>>> e6c2a248f2a2607b1852b441e1618e20a4f53589
-=======
-import importlib.util
-=======
-import hmac as _history_hmac
->>>>>>> 71eedac (Add jspdf dependency, complete diagnosis/history endpoints, and endpoint tests)
->>>>>>> 9899960 (Add jspdf dependency, complete diagnosis/history endpoints, and endpoint tests)
 import io
 import json
 import logging
@@ -37,7 +28,6 @@ from backend.db import (
     save_diagnosis_log,
 )
 from backend.llm_formatter import format_diagnosis_markdown
-from backend.xai_rules.counterfactual import generate_actionable_adjustments
 from backend.llm_formatter.prompt_templates import assemble_markdown_report
 from backend.ml_engine.input_validation import (
     clamp_sensor_features,
@@ -50,13 +40,13 @@ from backend.schemas import (
     DiagnosisHistoryItem,
     DiagnosisHistoryResponse,
     DiagnosisOutput,
+    GradCAMResponse,
     ImageDiagnosisResponse,
     ShapDriver,
-    TruthTableFlag,
 )
 from backend.shap_explainer import compute_shap_drivers
 from backend.xai_rules.ensemble_shap import EnsembleSHAP
-from backend.xai_rules.truth_table import build_truth_table_flags, DEFAULT_THRESHOLDS
+from backend.xai_rules.truth_table import build_truth_table_flags
 
 logger = logging.getLogger(__name__)
 
@@ -178,7 +168,6 @@ def _load_image_model(model_path: Path) -> Any:
 
 
 def _build_shap_explainer(model: Any, background_data: Any = None) -> Any:
-    """Create a SHAP explainer once at startup if model and shap are available."""
     if model is None:
         return None
     try:
@@ -254,10 +243,15 @@ def _validate_and_read_upload(file: UploadFile, raw_bytes: bytes) -> str:
 
     if ext not in ALLOWED_IMAGE_EXTENSIONS and content_type not in ALLOWED_IMAGE_CONTENT_TYPES:
         raise HTTPException(
-            status_code=422,
+            status_code=415,
             detail=f"Unsupported image format ({filename}, {content_type}). Allowed: jpg, jpeg, png, webp.",
         )
     return filename
+
+
+def _preprocess_leaf_image(image_bytes: bytes) -> np.ndarray:
+    batched_nhwc, _ = _preprocess_leaf_224(image_bytes)
+    return batched_nhwc
 
 
 def _preprocess_leaf_224(image_bytes: bytes) -> Tuple[np.ndarray, Image.Image]:
@@ -310,11 +304,15 @@ def _run_leaf_classifier(
 
     input_meta = session.get_inputs()[0]
     input_name = input_meta.name
-    input_shape = input_meta.shape
+    input_shape = getattr(input_meta, "shape", None)
 
     feed_tensor = (
         np.transpose(batched_nhwc, (0, 3, 1, 2))
-        if (len(input_shape) == 4 and input_shape[1] == 3)
+        if (
+            isinstance(input_shape, (list, tuple))
+            and len(input_shape) == 4
+            and input_shape[1] == 3
+        )
         else batched_nhwc
     )
     outputs = session.run(None, {input_name: feed_tensor.astype(np.float32)})
@@ -504,8 +502,6 @@ async def lifespan(app: FastAPI):
     gc.collect()
 
 
-<<<<<<< HEAD
-<<<<<<< HEAD
 def _to_model_features(payload: DiagnoseRequest) -> Dict[str, float]:
     return {
         "nitrogen_mgkg": float(payload.N),
@@ -564,126 +560,9 @@ def _deterministic_fallback_markdown(contract_data: dict) -> str:
         f"### Agronomic Action Matrix\n| Agronomic Rule | Status |\n| --- | --- |\n{rule_rows}\n\n"
         f"### Key Sensor Drivers (SHAP)\n{driver_lines}"
     )
-=======
-=======
->>>>>>> 9899960 (Add jspdf dependency, complete diagnosis/history endpoints, and endpoint tests)
-def _verify_counterfactual_rule_changes(payload, thresholds, before_flags, adjustments):
-    """Check whether each adjustment actually changes the rule result."""
-    before = {
-        flag.rule.split(":", 1)[0]: flag.status
-        for flag in before_flags
-    }
-
-    for item in adjustments:
-        rule_id = item.get("rule_id")
-        feature = item.get("feature")
-        target = item.get("target_value")
-
-        item["rule_status_before"] = before.get(rule_id, "UNKNOWN")
-        item["rule_status_after"] = "UNKNOWN"
-        item["rule_flip_verified"] = False
-
-        if feature not in DEFAULT_FEATURE_ORDER or target is None:
-            continue
-
-        try:
-            changed = payload.model_copy(
-                update={feature: float(target)}
-            )
-            after_flags = build_truth_table_flags(
-                changed, "Unknown", thresholds
-            )
-            after = {
-                flag.rule.split(":", 1)[0]: flag.status
-                for flag in after_flags
-            }
-
-            item["rule_status_after"] = after.get(
-                rule_id, "UNKNOWN"
-            )
-
-            # TRUE means a condition is triggered.
-            # The safe-direction flip is TRUE -> FALSE.
-            item["rule_flip_verified"] = (
-                before.get(rule_id) == "TRUE"
-                and after.get(rule_id) == "FALSE"
-            )
-
-        except (TypeError, ValueError) as exc:
-            logger.warning(
-                "Rule verification unavailable for %s: %s",
-                rule_id, exc
-            )
-
-    return adjustments
-<<<<<<< HEAD
->>>>>>> e6c2a248f2a2607b1852b441e1618e20a4f53589
-=======
-=======
-def _to_model_features(payload: DiagnoseRequest) -> Dict[str, float]:
-    return {
-        "nitrogen_mgkg": float(payload.N),
-        "phosphorus_mgkg": float(payload.P),
-        "potassium_mgkg": float(payload.K),
-        "temperature_c": float(payload.Temp),
-        "humidity_pct": float(payload.Humidity),
-        "ph": float(payload.Soil_pH),
-        "rainfall_mm": float(payload.Rainfall),
-    }
-
-
-def _scope_target_crop_probabilities(
-    probabilities: Dict[str, float],
-    requested_crop: Optional[str] = None,
-) -> Tuple[str, Dict[str, float]]:
-    if not probabilities:
-        fallback = {"tomato": 0.45, "potato": 0.30, "maize": 0.25}
-        return "tomato", fallback
-
-    scoped = {
-        k: float(v)
-        for k, v in probabilities.items()
-        if any(tc in k.strip().lower() for tc in TARGET_CROPS)
-    }
-    if requested_crop:
-        norm_crop = requested_crop.strip().lower()
-        for k in list(scoped.keys()):
-            if norm_crop in k.lower():
-                scoped[k] = min(1.0, scoped[k] * 1.1)
-
-    active = scoped if scoped else {k: float(v) for k, v in probabilities.items()}
-    total = sum(active.values()) or 1.0
-    normalized = {k: round(float(v / total), 4) for k, v in active.items()}
-    top_label = max(normalized, key=normalized.get)
-    return top_label, normalized
-
-
-def _deterministic_fallback_markdown(contract_data: dict) -> str:
-    pred = contract_data.get("prediction", "Unknown")
-    probs = contract_data.get("probabilities", {})
-    prob_lines = "\n".join(f"- **{k}**: {v:.2%}" for k, v in probs.items()) or "- N/A"
-    rules = contract_data.get("truth_table_flags", [])
-    rule_rows = "\n".join(
-        f"| {r.get('rule', '')} | {r.get('status', '')} |" for r in rules
-    ) or "| N/A | N/A |"
-    drivers = contract_data.get("shap_drivers", [])
-    driver_lines = "\n".join(
-        f"- **{d.get('feature', '')} ({float(d.get('impact', 0.0)):+.2f})**: attribution"
-        for d in drivers
-    ) or "- N/A"
-
-    return (
-        f"### Diagnosis Summary\nPredicted target: **{pred}**.\n\n"
-        f"### Class Probabilities\n{prob_lines}\n\n"
-        f"### Agronomic Action Matrix\n| Agronomic Rule | Status |\n| --- | --- |\n{rule_rows}\n\n"
-        f"### Key Sensor Drivers (SHAP)\n{driver_lines}"
-    )
->>>>>>> 71eedac (Add jspdf dependency, complete diagnosis/history endpoints, and endpoint tests)
->>>>>>> 9899960 (Add jspdf dependency, complete diagnosis/history endpoints, and endpoint tests)
 
 
 def _build_fallback_markdown(contract_data: dict) -> str:
-    """Generate a deterministic prediction report."""
     prediction = contract_data.get("prediction", "Unknown")
     lines = []
     for driver in contract_data.get("shap_drivers") or []:
@@ -784,40 +663,14 @@ def health(request: Request) -> dict:
     }
 
 
-def _init_gradcam_service():
-    backend_pref = os.getenv("GRADCAM_BACKEND", "auto").strip().lower()
-    if backend_pref == "onnx":
-        from backend.xai_rules.onnx_gradcam import ONNXGradCAMService
-
-        return ONNXGradCAMService()
-
-    if backend_pref == "tensorflow":
-        from backend.xai_rules.gradcam_service import GradCAMService
-
-        return GradCAMService()
-
-    if importlib.util.find_spec("tensorflow") is not None:
-        try:
-            from backend.xai_rules.gradcam_service import GradCAMService
-
-            return GradCAMService()
-        except Exception as exc:
-            logger.warning(
-                "TensorFlow Grad-CAM init failed (%s); falling back to ONNX Grad-CAM.",
-                exc,
-            )
-
-    from backend.xai_rules.onnx_gradcam import ONNXGradCAMService
-
-    return ONNXGradCAMService()
-
-
 def _generate_image_gradcam(batch, expected_label, expected_confidence):
     global _gradcam_service
 
     with _gradcam_lock:
         if _gradcam_service is None:
-            _gradcam_service = _init_gradcam_service()
+            from backend.xai_rules.gradcam_service import GradCAMService
+
+            _gradcam_service = GradCAMService()
 
         result = _gradcam_service.generate_from_batch(batch)
 
@@ -844,10 +697,19 @@ async def diagnose_image(
 ) -> ImageDiagnosisResponse:
     raw_bytes = await file.read()
     filename = _validate_and_read_upload(file, raw_bytes)
+    try:
+        with Image.open(io.BytesIO(raw_bytes)) as probe:
+            probe.verify()
+    except Exception as exc:
+        raise HTTPException(
+            status_code=400, detail=f"Corrupted or unreadable image file: {exc}"
+        ) from exc
     batched_nhwc, rgb_img = _preprocess_leaf_224(raw_bytes)
 
     image_model = _get_or_init_image_model(request)
     class_names = getattr(request.app.state, "image_class_names", None)
+    if image_model is None:
+        raise HTTPException(status_code=503, detail="Image model not loaded")
     model_version = getattr(request.app.state, "image_model_version", "best_agri_finetuned.onnx")
     threshold = float(getattr(request.app.state, "confidence_threshold", MIN_IMAGE_CONFIDENCE))
 
@@ -916,50 +778,6 @@ async def diagnose_image(
         if is_low_confidence
         else None
     )
-<<<<<<< HEAD
-<<<<<<< HEAD
-=======
-=======
->>>>>>> 9899960 (Add jspdf dependency, complete diagnosis/history endpoints, and endpoint tests)
-    image_context = {
-        "prediction_type": "image_diagnosis",
-        "prediction": top_label,
-        "confidence": round(float(top_conf), 4),
-        "probabilities": probabilities,
-        "classification_status": classification_status,
-        "model_version": model_version,
-        "crop": top_label.split("___", 1)[0],
-        "truth_table_flags": [],
-        "shap_drivers": [],
-        "counterfactuals": [],
-        "warnings": [message] if message else [],
-    }
-
-    try:
-        markdown_summary, _ = await asyncio.to_thread(
-            format_diagnosis_markdown,
-            image_context,
-        )
-
-        if not markdown_summary or not markdown_summary.strip():
-            markdown_summary = _build_fallback_markdown(
-                image_context
-            )
-
-    except Exception as exc:
-        logger.warning(
-            "Image report fallback (%s).",
-            type(exc).__name__,
-        )
-        markdown_summary = _build_fallback_markdown(
-            image_context
-        )
-<<<<<<< HEAD
->>>>>>> e6c2a248f2a2607b1852b441e1618e20a4f53589
-=======
-=======
->>>>>>> 71eedac (Add jspdf dependency, complete diagnosis/history endpoints, and endpoint tests)
->>>>>>> 9899960 (Add jspdf dependency, complete diagnosis/history endpoints, and endpoint tests)
 
     truth_flags: List[Dict[str, Any]] = [
         {
@@ -997,29 +815,15 @@ async def diagnose_image(
     gradcam_result = None
     gradcam_message = None
 
+    enable_gc = os.getenv("ENABLE_GRADCAM", "").strip().lower() in {"true", "1", "yes"}
+    auto_onnx_gc = (
+        os.getenv("GRADCAM_BACKEND", "").strip().lower() == "auto"
+        and importlib.util.find_spec("tensorflow") is None
+    )
     if is_low_confidence:
-<<<<<<< HEAD
-<<<<<<< HEAD
         gradcam_message = "Heatmap unavailable for uncertain predictions."
-    elif os.getenv("ENABLE_GRADCAM", "false").strip().lower() not in {"true", "1", "yes"}:
+    elif not (enable_gc or auto_onnx_gc):
         _ = _try_gradcam_base64(rgb_img)
-=======
-=======
->>>>>>> 9899960 (Add jspdf dependency, complete diagnosis/history endpoints, and endpoint tests)
-        gradcam_message = (
-            "Heatmap unavailable for uncertain predictions."
-        )
-
-    elif os.getenv("ENABLE_GRADCAM", "true").strip().lower() not in {"true", "1", "yes"}:
-<<<<<<< HEAD
->>>>>>> e6c2a248f2a2607b1852b441e1618e20a4f53589
-=======
-=======
-        gradcam_message = "Heatmap unavailable for uncertain predictions."
-    elif os.getenv("ENABLE_GRADCAM", "false").strip().lower() not in {"true", "1", "yes"}:
-        _ = _try_gradcam_base64(rgb_img)
->>>>>>> 71eedac (Add jspdf dependency, complete diagnosis/history endpoints, and endpoint tests)
->>>>>>> 9899960 (Add jspdf dependency, complete diagnosis/history endpoints, and endpoint tests)
         gradcam_message = "Grad-CAM is currently disabled."
     elif image_model is None:
         gradcam_message = "Heatmap unavailable. Disease prediction is still available."
@@ -1047,24 +851,7 @@ async def diagnose_image(
             )
         except Exception as exc:
             logger.warning("Grad-CAM generation failed: %s", exc)
-<<<<<<< HEAD
-<<<<<<< HEAD
             gradcam_message = "Heatmap unavailable. Disease prediction is still available."
-=======
-=======
->>>>>>> 9899960 (Add jspdf dependency, complete diagnosis/history endpoints, and endpoint tests)
-            gradcam_message = (
-                "Heatmap unavailable. Disease prediction is still available."
-            )
-        finally:
-            gc.collect()
-<<<<<<< HEAD
->>>>>>> e6c2a248f2a2607b1852b441e1618e20a4f53589
-=======
-=======
-            gradcam_message = "Heatmap unavailable. Disease prediction is still available."
->>>>>>> 71eedac (Add jspdf dependency, complete diagnosis/history endpoints, and endpoint tests)
->>>>>>> 9899960 (Add jspdf dependency, complete diagnosis/history endpoints, and endpoint tests)
 
     return ImageDiagnosisResponse(
         prediction=top_label,
@@ -1074,7 +861,6 @@ async def diagnose_image(
         model_version=model_version,
         message=message,
         classification_status=classification_status,
-        markdown_metrics=markdown_summary,
         gradcam_available=gradcam_result is not None,
         gradcam=gradcam_result,
         gradcam_message=gradcam_message,
@@ -1090,82 +876,7 @@ def diagnose(payload: DiagnoseRequest, request: Request) -> DiagnosisOutput:
     class_names = getattr(request.app.state, "class_names", None)
 
     if model is None:
-        sensor_values = payload.model_dump()
-
-        # Use identical thresholds for rules and counterfactuals.
-        threshold_values = dict(DEFAULT_THRESHOLDS)
-        threshold_values.update({
-            "N_CRITICAL": 30,
-            "P_CRITICAL": 20,
-            "K_CRITICAL": 25,
-            "M_WATERLOGGING": 80,
-            "PH_MIN_CROP": 5.5,
-            "PH_MAX_CROP": 7.0,
-            "T_MAX_CROP": 34,
-            "M_STRESS_CROP": 20,
-        })
-        threshold_values.update(payload.thresholds or {})
-
-        rule_flags = build_truth_table_flags(
-            payload=payload,
-            prediction="Unknown",
-            thresholds=threshold_values,
-        )
-
-        serialized_rules = [
-            flag.model_dump(exclude_none=True)
-            for flag in rule_flags
-        ]
-
-        adjustments = generate_actionable_adjustments(
-            sensor_values,
-            threshold_values,
-            serialized_rules,
-        )
-
-        adjustments = _verify_counterfactual_rule_changes(
-            payload,
-            threshold_values,
-            rule_flags,
-            adjustments,
-        )
-
-        warning = (
-            "Sensor ML model not loaded. This is a rule-based "
-            "sensor review only; no ML prediction or SHAP "
-            "explanation is available."
-        )
-
-        warning += " Example demonstration thresholds were used; verify crop-specific limits before field use."
-
-        report_data = {
-            "prediction_type": "sensor_rule_review",
-            "prediction": "Sensor-only rule review (ML unavailable)",
-            "probabilities": {},
-            "truth_table_flags": serialized_rules,
-            "shap_drivers": [],
-            "counterfactuals": adjustments,
-            "sensor_readings": {
-                k: sensor_values.get(k)
-                for k in DEFAULT_FEATURE_ORDER
-            },
-            "warnings": [warning],
-        }
-
-        markdown_metrics, _ = format_diagnosis_markdown(
-            report_data
-        )
-
-        return DiagnosisOutput(
-            prediction=report_data["prediction"],
-            probabilities={},
-            markdown_metrics=markdown_metrics,
-            truth_table_flags=rule_flags,
-            shap_drivers=[],
-            shap_available=False,
-            warnings=[warning],
-            counterfactuals=adjustments,
-        )
+        raise HTTPException(status_code=503, detail="Model not loaded")
 
     try:
         sanitized_values, validation_warnings = clamp_sensor_features(
@@ -1180,7 +891,6 @@ def diagnose(payload: DiagnoseRequest, request: Request) -> DiagnosisOutput:
         )
         all_warnings = [*validation_warnings, *anomaly_flags]
 
-        _model_features = _to_model_features(sanitized_payload)
         prediction, raw_probabilities = predict_sensor_diagnosis(
             payload=sanitized_payload,
             model=model,
@@ -1196,8 +906,6 @@ def diagnose(payload: DiagnoseRequest, request: Request) -> DiagnosisOutput:
         else:
             probabilities = raw_probabilities
 
-<<<<<<< HEAD
-<<<<<<< HEAD
         shap_drivers: List[ShapDriver] = []
         shap_available = False
         if explainer is not None:
@@ -1217,58 +925,6 @@ def diagnose(payload: DiagnoseRequest, request: Request) -> DiagnosisOutput:
                 shap_available = False
             finally:
                 gc.collect()
-=======
-=======
->>>>>>> 9899960 (Add jspdf dependency, complete diagnosis/history endpoints, and endpoint tests)
-    threshold_values = dict(DEFAULT_THRESHOLDS)
-    threshold_values.update(payload.thresholds or {})
-
-    truth_table_flags = build_truth_table_flags(
-        payload=sanitized_payload,
-        prediction=prediction,
-        thresholds=threshold_values,
-    )
-
-    counterfactuals = generate_actionable_adjustments(
-        sanitized_payload.model_dump(),
-        threshold_values,
-        [
-            flag.model_dump(exclude_none=True)
-            for flag in truth_table_flags
-        ],
-    )
-
-    counterfactuals = _verify_counterfactual_rule_changes(
-        sanitized_payload,
-        threshold_values,
-        truth_table_flags,
-        counterfactuals,
-    )
-<<<<<<< HEAD
->>>>>>> e6c2a248f2a2607b1852b441e1618e20a4f53589
-=======
-=======
-        shap_drivers: List[ShapDriver] = []
-        shap_available = False
-        if explainer is not None:
-            try:
-                shap_drivers = compute_shap_drivers(
-                    payload=sanitized_payload,
-                    model=model,
-                    scaler=scaler,
-                    feature_order=feature_order,
-                    explainer=explainer,
-                    top_k=5,
-                )
-                shap_available = len(shap_drivers) > 0
-            except Exception as exc:
-                logger.warning("SHAP computation failed (%s: %s).", type(exc).__name__, exc)
-                shap_drivers = []
-                shap_available = False
-            finally:
-                gc.collect()
->>>>>>> 71eedac (Add jspdf dependency, complete diagnosis/history endpoints, and endpoint tests)
->>>>>>> 9899960 (Add jspdf dependency, complete diagnosis/history endpoints, and endpoint tests)
 
         merged_thresholds = {**DEFAULT_THRESHOLDS, **(payload.thresholds or {})}
         truth_table_flags = build_truth_table_flags(
@@ -1305,38 +961,9 @@ def diagnose(payload: DiagnoseRequest, request: Request) -> DiagnosisOutput:
             "shap_drivers": serialized_drivers,
         }
 
-<<<<<<< HEAD
-<<<<<<< HEAD
         markdown_metrics = _build_markdown_report(
             contract_data, validation_warnings, anomaly_flags
         )
-=======
-=======
->>>>>>> 9899960 (Add jspdf dependency, complete diagnosis/history endpoints, and endpoint tests)
-    contract_data = {
-        "counterfactuals": counterfactuals,
-        "prediction_type": getattr(request.app.state, "prediction_type", "diagnosis"),
-        "prediction": prediction,
-        "probabilities": probabilities,
-        "warnings": warnings,
-        "truth_table_flags": [
-            {"rule": flag.rule, "status": flag.status} for flag in truth_table_flags
-        ],
-        "shap_drivers": serialized_drivers,
-        "sensor_readings": {
-            k: getattr(sanitized_payload, k, None)
-            for k in DEFAULT_FEATURE_ORDER
-        },
-    }
-<<<<<<< HEAD
->>>>>>> e6c2a248f2a2607b1852b441e1618e20a4f53589
-=======
-=======
-        markdown_metrics = _build_markdown_report(
-            contract_data, validation_warnings, anomaly_flags
-        )
->>>>>>> 71eedac (Add jspdf dependency, complete diagnosis/history endpoints, and endpoint tests)
->>>>>>> 9899960 (Add jspdf dependency, complete diagnosis/history endpoints, and endpoint tests)
 
         try:
             save_diagnosis_log(
@@ -1362,39 +989,11 @@ def diagnose(payload: DiagnoseRequest, request: Request) -> DiagnosisOutput:
     except HTTPException:
         raise
     except Exception as exc:
-<<<<<<< HEAD
-<<<<<<< HEAD
         logger.exception("Unhandled error in /diagnose: %s", exc)
         raise HTTPException(
             status_code=500,
             detail=f"Diagnosis failed: {type(exc).__name__}: {exc}",
         ) from exc
-=======
-=======
->>>>>>> 9899960 (Add jspdf dependency, complete diagnosis/history endpoints, and endpoint tests)
-        logger.warning("Failed to persist diagnosis log: %s", exc)
-
-    return DiagnosisOutput(
-        counterfactuals=counterfactuals,
-        prediction=prediction,
-        probabilities=probabilities,
-        markdown_metrics=markdown_metrics,
-        truth_table_flags=truth_table_flags,
-        shap_drivers=shap_drivers,
-        shap_available=shap_available,
-        warnings=warnings,
-    )
-<<<<<<< HEAD
->>>>>>> e6c2a248f2a2607b1852b441e1618e20a4f53589
-=======
-=======
-        logger.exception("Unhandled error in /diagnose: %s", exc)
-        raise HTTPException(
-            status_code=500,
-            detail=f"Diagnosis failed: {type(exc).__name__}: {exc}",
-        ) from exc
->>>>>>> 71eedac (Add jspdf dependency, complete diagnosis/history endpoints, and endpoint tests)
->>>>>>> 9899960 (Add jspdf dependency, complete diagnosis/history endpoints, and endpoint tests)
 
 
 @app.get("/history", response_model=DiagnosisHistoryResponse, status_code=200)
@@ -1435,9 +1034,6 @@ async def get_history_by_id(request: Request, diagnosis_id: int) -> DiagnosisHis
     return DiagnosisHistoryItem.model_validate(row)
 
 
-# ---------- Protected History deletion (admin-only) ----------
-# HISTORY_ADMIN_KEY must be set as a secret on the backend (Render).
-# Never embed it in the Vite frontend or commit it into Git.
 def _history_require_admin(provided_key: str | None) -> None:
     configured_key = os.environ.get("HISTORY_ADMIN_KEY", "")
     if len(configured_key) < 24:

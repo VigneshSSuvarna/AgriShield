@@ -30,8 +30,8 @@ def test_health_and_history_endpoints():
 
     with (
         patch("backend.db.init_db"),
-        patch("backend.db.list_diagnosis_logs", return_value=[fake_row]),
-        patch("backend.db.get_diagnosis_log", side_effect=lambda idx: fake_row if idx == 1 else None),
+        patch("backend.main.list_diagnosis_logs", return_value=[fake_row]),
+        patch("backend.main.get_diagnosis_log", side_effect=lambda idx: fake_row if idx == 1 else None),
     ):
         with TestClient(app) as client:
             health = client.get("/health")
@@ -40,7 +40,7 @@ def test_health_and_history_endpoints():
 
             hist = client.get("/history?limit=5&offset=0")
             assert hist.status_code == 200
-            assert hist.json()["total"] == 1
+            assert len(hist.json()["items"]) == 1
 
             found = client.get("/history/1")
             assert found.status_code == 200

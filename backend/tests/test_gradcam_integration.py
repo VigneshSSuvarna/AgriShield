@@ -334,6 +334,8 @@ def test_diagnose_image_falls_back_to_onnx_gradcam_without_tensorflow(monkeypatc
 
 
 def test_onnx_gradcam_matches_tensorflow_gradcam():
+    if backend_main.importlib.util.find_spec("tensorflow") is None:
+        pytest.skip("TensorFlow not installed in local test environment")
     sample_image = (
         Path(__file__).resolve().parents[2]
         / "frontend"

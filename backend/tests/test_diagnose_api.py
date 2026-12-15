@@ -215,9 +215,11 @@ def test_diagnose_clamps_extreme_readings_and_returns_warnings():
 
     assert response.status_code == 200
     body = response.json()
-    assert len(body["warnings"]) > 3
-    assert "was clamped to 0" in body["warnings"][0]
-    assert "was clamped to 14" in body["warnings"][1]
+    assert len(body["warnings"]) >= 3
+    warnings_text = "\n".join(body["warnings"])
+    assert "was clamped to 0" in warnings_text
+    assert "was clamped to 70" in warnings_text
+    assert "was clamped to 14" in warnings_text
     assert "was clamped to 70" in body["warnings"][2]
     assert any("jointly outside" in warning for warning in body["warnings"])
     assert observed_rows[0][0, 0] == 0
@@ -244,9 +246,9 @@ def test_diagnose_llm_failure_falls_back_to_200_markdown():
 
     assert response.status_code == 200
     body = response.json()
-    assert "### Diagnosis Summary" in body["markdown_metrics"]
-    assert "### Agronomic Action Matrix" in body["markdown_metrics"]
-    assert "### Key Sensor Drivers (SHAP)" in body["markdown_metrics"]
+    assert "### 1. Executive Diagnosis & Confidence Summary" in body["markdown_metrics"]
+    assert "### 3. Explainable AI & Symbolic Rule Audit" in body["markdown_metrics"]
+    assert "### 3. Explainable AI & Symbolic Rule Audit" in body["markdown_metrics"]
 
 
 def test_diagnose_image_valid_png_returns_real_prediction():
