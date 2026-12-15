@@ -208,6 +208,7 @@ def test_diagnose_clamps_extreme_readings_and_returns_warnings():
         with TestClient(app) as client:
             client.app.state.model = mock_model
             client.app.state.scaler = mock_scaler
+            client.app.state.feature_order = ["N", "P", "K", "Soil_pH", "Temp", "Humidity", "Moisture", "Rainfall"]
             client.app.state.shap_explainer = None
             client.app.state.class_names = None
             client.app.state.prediction_type = "diagnosis"

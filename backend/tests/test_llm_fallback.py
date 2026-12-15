@@ -25,7 +25,7 @@ class TestLLMFallback(unittest.TestCase):
         self.assertIn("### 3. Explainable AI & Symbolic Rule Audit", md)
         self.assertIn("### 3. Explainable AI & Symbolic Rule Audit", md)
         self.assertIn("### 3. Explainable AI & Symbolic Rule Audit", md)
-        self.assertIn("**Moisture: +0.450**", md)
+        self.assertIn("**Moisture (+0.450):**", md)
         self.assertLess(latency, 0.5)
 
     @patch.dict("os.environ", {"LLM_API_KEY": "", "OPENROUTER_API_KEY": ""}, clear=False)

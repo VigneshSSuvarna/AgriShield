@@ -161,3 +161,24 @@ def get_diagnosis_log(log_id: int) -> Optional[Dict[str, Any]]:
             row = cur.fetchone()
 
     return dict(row) if row is not None else None
+
+def save_diagnosis(
+    *,
+    prediction: str,
+    probabilities: Dict[str, Any],
+    truth_table_flags: List[Dict[str, Any]],
+    shap_drivers: List[Dict[str, Any]],
+    markdown_report: str,
+    input_payload: Optional[Dict[str, Any]] = None,
+    created_at: Optional[datetime] = None,
+) -> Dict[str, Any]:
+    """Alias for save_diagnosis_log persisting markdown_report in PostgreSQL."""
+    return save_diagnosis_log(
+        prediction=prediction,
+        probabilities=probabilities,
+        truth_table_flags=truth_table_flags,
+        shap_drivers=shap_drivers,
+        markdown_report=markdown_report,
+        input_payload=input_payload,
+        created_at=created_at,
+    )

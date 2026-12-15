@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useMemo, useState } from 'react'
 
 // Only present recommendations supplied by the diagnosis API or disease catalogue.
 // Generic follow-up reminders are explicitly distinguished from treatment guidance.
@@ -6,7 +6,10 @@ function toItems(value) {
   if (value == null || value === false) return []
   if (Array.isArray(value)) return value.flatMap(toItems)
   if (typeof value === 'string') {
-    return value.split(/\r?\n/).map((line) => line.replace(/^\s*[-*•\d.)]+\s*/, '').trim()).filter(Boolean)
+    return value
+      .split(/\r?\n/)
+      .map((line) => line.replace(/^\s*[-*•\d.)]+\s*/, '').trim())
+      .filter(Boolean)
   }
   if (typeof value === 'object') {
     for (const key of ['actions', 'items', 'steps', 'recommendations', 'guidance']) {
@@ -80,11 +83,6 @@ function ActionGuidanceCard({ diagnosis = {}, disease = null, recommendations = 
       prevention: { items: prevention, generic: false },
     }
   }, [diagnosis, disease, recommendations])
-
-  useEffect(() => {
-    // A new scan should not inherit the checkmarks from a previous diagnosis.
-    setChecked({})
-  }, [diagnosis])
 
   const total = STAGES.reduce((sum, stage) => sum + stageRows[stage.id].items.length, 0)
   const completed = STAGES.reduce((sum, stage) => (

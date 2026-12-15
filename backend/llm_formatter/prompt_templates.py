@@ -1,4 +1,3 @@
-
 """AgriShield Feature 6: prompts and deterministic report builder."""
 
 import json
@@ -33,10 +32,10 @@ Use EXACTLY these six section headings:
 Instructions:
 - State the predicted crop or condition and confidence.
 - Explain what is known about the risk using supplied data.
-- If disease mechanisms are unknown, say so.
+- If disease mechanisms or leaf-image lesion details are unknown, say so.
 - Explain SHAP as a contribution to model output, not causation.
 - Discuss TRUE, FALSE and UNKNOWN rule states accurately.
-- Include available counterfactual sensor adjustments.
+- Include available counterfactual sensor adjustments and feasibility/verification notes.
 - Distinguish numeric rule changes from proven ML changes.
 - Explain available immediate and preventive actions.
 - Include Day 3, Day 7 and Day 14 monitoring reminders.
@@ -51,21 +50,22 @@ Return only a complete Markdown report.
 """
 
 
-def _as_dict(value):
+def _as_dict(value: Any) -> Dict[str, Any]:
     if hasattr(value, "model_dump"):
         return value.model_dump()
     return value if isinstance(value, dict) else {}
 
 
-def _items(value):
+def _items(value: Any) -> List[str]:
     if value is None:
         return []
 
     if isinstance(value, str):
-        return [value.strip()] if value.strip() else []
+        cleaned = value.strip()
+        return [cleaned] if cleaned else []
 
     if isinstance(value, list):
-        output = []
+        output: List[str] = []
         for item in value:
             output.extend(_items(item))
         return output
@@ -82,51 +82,85 @@ def _items(value):
     return []
 
 
-def _bullets(items, fallback):
-    if not items:
+def _bullets(items: List[str], fallback: str) -> str:
+    cleaned = [str(item).lstrip("- ").strip() for item in items if str(item).strip()]
+    if not cleaned:
         return f"- {fallback}"
 
-    return "\n".join(f"- {item}" for item in items)
+    return "\n".join(f"- {item}" for item in cleaned)
 
 
-def _probability(value):
+def _probability(value: Any) -> str | None:
     try:
         number = float(value)
-        if not 0 <= number <= 1:
+        if number < 0:
             return None
-        return f"{number * 100:.2f}%"
+        if number > 1.0 and number <= 100.0:
+            return f"{number:.2f}%"
+        if number <= 1.0:
+            return f"{number * 100:.2f}%"
+        return None
     except (ValueError, TypeError):
         return None
+
+
+def _extract_sensor_inputs(contract_data: Dict[str, Any]) -> Dict[str, Any]:
+    sensor_keys = (
+        "N",
+        "P",
+        "K",
+        "Soil_pH",
+        "ph",
+        "Temp",
+        "temperature_c",
+        "Humidity",
+        "humidity_pct",
+        "Moisture",
+        "Rainfall",
+        "rainfall_mm",
+        "water_depletion",
+    )
+    extracted: Dict[str, Any] = {}
+    for key in sensor_keys:
+        if key in contract_data and contract_data[key] is not None:
+            extracted[key] = contract_data[key]
+
+    nested_inputs = _as_dict(contract_data.get("input_payload"))
+    for key in sensor_keys:
+        if key not in extracted and key in nested_inputs and nested_inputs[key] is not None:
+            extracted[key] = nested_inputs[key]
+
+    return extracted
 
 
 def build_diagnosis_messages(
     contract_data: Dict[str, Any],
 ) -> List[Dict[str, str]]:
-    """Prepare the same diagnosis context for live LLM formatting."""
+    """Prepare unified sensor and leaf-image diagnosis context for live LLM formatting."""
+    data = _as_dict(contract_data)
     context = {
-        "prediction_type": contract_data.get(
-            "prediction_type", "diagnosis"
-        ),
-        "prediction": contract_data.get("prediction"),
-        "probabilities": contract_data.get("probabilities", {}),
-        "confidence": contract_data.get("confidence"),
-        "crop": contract_data.get("crop"),
-        "disease": contract_data.get("disease"),
-        "shap_drivers": contract_data.get("shap_drivers", []),
-        "truth_table_flags": contract_data.get(
-            "truth_table_flags", []
-        ),
-        "counterfactuals": contract_data.get(
-            "counterfactuals", []
-        ),
-        "warnings": contract_data.get("warnings", []),
-        "action_plan": contract_data.get("action_plan", {}),
+        "prediction_type": data.get("prediction_type", "diagnosis"),
+        "prediction": data.get("prediction"),
+        "probabilities": _as_dict(data.get("probabilities")),
+        "confidence": data.get("confidence"),
+        "classification_status": data.get("classification_status"),
+        "model_version": data.get("model_version"),
+        "lesion_severity": data.get("lesion_severity"),
+        "crop_metadata": data.get("crop_metadata"),
+        "crop": data.get("crop"),
+        "disease": data.get("disease"),
+        "sensor_inputs": _extract_sensor_inputs(data),
+        "shap_drivers": data.get("shap_drivers") or [],
+        "truth_table_flags": data.get("truth_table_flags") or [],
+        "counterfactuals": data.get("counterfactuals") or [],
+        "warnings": data.get("warnings") or [],
+        "action_plan": _as_dict(data.get("action_plan")),
     }
 
     return [
         {
             "role": "system",
-            "content": AGRISHIELD_SYSTEM_PROMPT,
+            "content": AGRISHIELD_SYSTEM_PROMPT.strip(),
         },
         {
             "role": "user",
@@ -140,212 +174,185 @@ def assemble_markdown_report(
     llm_driver_bullets: str = "",
     report_source: str = "deterministic_fallback",
 ) -> str:
-    """Generate all six sections even without an LLM API key."""
+    """Generate all six standardized Markdown sections even without an LLM API key."""
+    data = _as_dict(contract_data)
 
-    prediction = str(
-        contract_data.get("prediction") or "Unavailable"
-    )
+    prediction = str(data.get("prediction") or "Unavailable")
+    prediction_type = str(data.get("prediction_type") or "diagnosis")
+    classification_status = str(data.get("classification_status") or "").strip()
+    model_version = str(data.get("model_version") or "").strip()
+    lesion_severity = data.get("lesion_severity")
+    crop_metadata = data.get("crop_metadata")
+    sensor_inputs = _extract_sensor_inputs(data)
 
-    prediction_type = str(
-        contract_data.get("prediction_type") or "diagnosis"
-    )
+    probabilities = _as_dict(data.get("probabilities"))
+    flags = data.get("truth_table_flags") or []
+    drivers = data.get("shap_drivers") or []
+    counterfactuals = data.get("counterfactuals") or []
+    warnings = data.get("warnings") or []
+    action_plan = _as_dict(data.get("action_plan"))
 
-    probabilities = _as_dict(
-        contract_data.get("probabilities")
-    )
-
-    flags = contract_data.get("truth_table_flags") or []
-    drivers = contract_data.get("shap_drivers") or []
-    counterfactuals = contract_data.get("counterfactuals") or []
-    warnings = contract_data.get("warnings") or []
-
-    action_plan = _as_dict(
-        contract_data.get("action_plan")
-    )
-
-    confidence = _probability(
-        probabilities.get(prediction)
-    )
-
+    confidence = _probability(probabilities.get(prediction))
     if confidence is None:
-        confidence = _probability(
-            contract_data.get("confidence")
-        )
-
+        confidence = _probability(data.get("confidence"))
     if confidence is None:
-        probability_values = [
-            _probability(value)
-            for value in probabilities.values()
-        ]
-        confidence = next(
-            (item for item in probability_values if item),
-            "Unavailable",
-        )
+        probability_values = [_probability(value) for value in probabilities.values()]
+        confidence = next((item for item in probability_values if item), "Unavailable")
 
     if prediction_type == "crop_recommendation":
         prediction_title = "Recommended crop"
         risk_description = (
-            "This result recommends a crop based on available "
-            "sensor measurements. It does not establish that "
-            "a disease is present."
+            "This result recommends a crop based on available sensor measurements. "
+            "It does not establish that a disease is present."
+        )
+    elif prediction_type == "image_classification":
+        prediction_title = "Predicted leaf classification"
+        risk_description = (
+            "This result comes from leaf-image classification and should be "
+            "verified against field symptoms and local crop guidance before treatment."
         )
     else:
         prediction_title = "Predicted condition"
         risk_description = (
-            "This is a model-generated assessment. The result "
-            "should be verified against field observations "
-            "before agricultural treatment decisions."
+            "This is a model-generated assessment. The result should be verified "
+            "against field observations before agricultural treatment decisions."
         )
 
-    warning_items = [
-        str(item) for item in warnings
-        if item is not None
+    summary_bullets = [
+        f"**{prediction_title}:** {prediction}",
+        f"**Prediction confidence:** {confidence}",
+        f"**Prediction type:** {prediction_type}",
     ]
+    if classification_status:
+        summary_bullets.append(f"**Classification status:** {classification_status}")
+    if model_version:
+        summary_bullets.append(f"**Model version:** {model_version}")
+    if lesion_severity is not None and str(lesion_severity).strip():
+        summary_bullets.append(f"**Lesion severity:** {lesion_severity}")
+    if crop_metadata:
+        summary_bullets.append(f"**Crop metadata:** {crop_metadata}")
+    if sensor_inputs:
+        formatted_sensors = ", ".join(f"{k}={v}" for k, v in sensor_inputs.items())
+        summary_bullets.append(f"**Supplied sensor readings:** {formatted_sensors}")
+
+    warning_items = [str(item) for item in warnings if item is not None and str(item).strip()]
 
     if isinstance(flags, dict):
-        flags = [
-            {"rule": key, "status": value}
-            for key, value in flags.items()
-        ]
+        flags = [{"rule": key, "status": value} for key, value in flags.items()]
 
-    rule_lines = []
-
+    rule_lines: List[str] = []
     for item in flags:
-        item = _as_dict(item)
-
-        if not item:
+        item_dict = _as_dict(item)
+        if not item_dict:
             continue
+        rule = str(item_dict.get("rule") or item_dict.get("rule_id") or "Rule")
+        status = str(item_dict.get("status") or "UNKNOWN")
+        message = str(item_dict.get("message") or "").strip()
+        suffix = f" {message}" if message else ""
+        rule_lines.append(f"**{rule}: {status}.**{suffix}")
 
-        rule = str(
-            item.get("rule") or item.get("rule_id") or "Rule"
-        )
-        status = str(item.get("status") or "UNKNOWN")
-        message = str(item.get("message") or "")
+    shap_lines: List[str] = []
+    if llm_driver_bullets and llm_driver_bullets.strip():
+        shap_lines.extend(_items(llm_driver_bullets))
+    else:
+        for item in drivers:
+            item_dict = _as_dict(item)
+            try:
+                impact = float(item_dict.get("impact"))
+            except (ValueError, TypeError):
+                continue
 
-        rule_lines.append(
-            f"- **{rule}: {status}.** {message}".strip()
-        )
+            feature = str(item_dict.get("feature") or "Sensor")
+            direction = (
+                "increased"
+                if impact > 0
+                else "decreased"
+                if impact < 0
+                else "did not change"
+            )
+            shap_lines.append(
+                f"**{feature}: {impact:+.3f}** — {direction} the model output score."
+            )
 
-    shap_lines = []
-
-    for item in drivers:
-        item = _as_dict(item)
-
-        try:
-            impact = float(item.get("impact"))
-        except (ValueError, TypeError):
-            continue
-
-        feature = str(item.get("feature") or "Sensor")
-
-        direction = (
-            "increased" if impact > 0 else
-            "decreased" if impact < 0 else
-            "did not change"
-        )
-
-        shap_lines.append(
-            f"- **{feature}: {impact:+.3f}** — "
-            f"{direction} the model output score."
-        )
-
-    counterfactual_lines = []
-
+    counterfactual_lines: List[str] = []
     for item in counterfactuals:
-        item = _as_dict(item)
-
-        if not item:
+        item_dict = _as_dict(item)
+        if not item_dict:
             continue
 
-        feature = item.get("feature", "Sensor")
-        current = item.get("current_value")
-        target = item.get("target_value")
-        delta = item.get("delta")
-        rule = item.get("rule_id", "Rule")
-        note = item.get("note", "")
+        feature = item_dict.get("feature", "Sensor")
+        current = item_dict.get("current_value")
+        target = item_dict.get("target_value")
+        delta = item_dict.get("delta")
+        unit = str(item_dict.get("unit") or "").strip()
+        feasibility = str(item_dict.get("feasibility") or "").strip()
+        rule = item_dict.get("rule_id") or item_dict.get("rule") or "Rule"
+        note = str(
+            item_dict.get("action_summary") or item_dict.get("note") or ""
+        ).strip()
 
         if current is None or target is None:
             continue
 
+        unit_suffix = f" {unit}" if unit else ""
+        delta_part = f" (delta {delta}{unit_suffix})" if delta is not None else ""
+        feas_part = f" [feasibility: {feasibility}]" if feasibility else ""
+        note_part = f" {note}" if note else ""
+
         counterfactual_lines.append(
-            f"- **{rule} / {feature}:** "
-            f"{current} → {target} "
-            f"(change {delta}). {note}"
+            f"**{rule} / {feature}:** {current}{unit_suffix} -> "
+            f"{target}{unit_suffix}{delta_part}.{feas_part}{note_part}"
         )
 
-    immediate = _items(
-        action_plan.get("immediate_actions")
-    )
-
-    treatment = _items(
-        action_plan.get("treatment_and_soil")
-    )
-
-    monitoring = _items(
-        action_plan.get("monitoring_schedule")
-    )
-
-    prevention = _items(
-        action_plan.get("prevention_tips")
-    )
+    immediate = _items(action_plan.get("immediate_actions"))
+    treatment = _items(action_plan.get("treatment_and_soil"))
+    monitoring = _items(action_plan.get("monitoring_schedule"))
+    prevention = _items(action_plan.get("prevention_tips"))
 
     if not monitoring:
         monitoring = [
             "Day 3: Record new symptoms and photograph the crop.",
             "Day 7: Compare symptoms with the original observation.",
-            "Day 14: Document progress and seek local advice "
-            "if the condition persists or worsens.",
+            "Day 14: Document progress and seek local advice if the condition persists or worsens.",
         ]
 
+    summary_section = _bullets(summary_bullets, "No summary details available.")
     warning_section = _bullets(
         warning_items,
         "No additional validation warnings were supplied.",
     )
-
     rule_section = _bullets(
         rule_lines,
         "No Boolean rule trace was supplied.",
     )
-
     shap_section = _bullets(
         shap_lines,
         "No SHAP feature contributions were supplied.",
     )
-
     counterfactual_section = _bullets(
         counterfactual_lines,
-        "No verified numeric counterfactual adjustment "
-        "was available for this diagnosis.",
+        "No verified numeric counterfactual adjustment was available for this diagnosis.",
     )
-
     immediate_section = _bullets(
         immediate,
-        "Inspect affected plants, verify the crop and "
-        "record symptoms before choosing an intervention.",
+        "Inspect affected plants, verify the crop and record symptoms before choosing an intervention.",
     )
-
     treatment_section = _bullets(
         treatment,
-        "Use locally verified soil tests, crop guidance and "
-        "qualified agricultural advice before treatment.",
+        "Use locally verified soil tests, crop guidance and qualified agricultural advice before treatment.",
     )
-
     monitoring_section = _bullets(
         monitoring,
         "Continue regular field observations.",
     )
-
     prevention_section = _bullets(
         prevention,
-        "Review crop sanitation, irrigation, crop rotation "
-        "and suitable local varieties.",
+        "Review crop sanitation, irrigation, crop rotation and suitable local varieties.",
     )
 
     markdown = f"""### 1. {REPORT_HEADINGS[0]}
 
-- **{prediction_title}:** {prediction}
-- **Prediction confidence:** {confidence}
-- **Prediction type:** {prediction_type}
+{summary_section}
 
 {risk_description}
 

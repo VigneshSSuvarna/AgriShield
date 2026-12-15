@@ -4,7 +4,6 @@ import asyncio
 from contextlib import asynccontextmanager
 import gc
 import hmac as _history_hmac
-import importlib
 import importlib.util
 import io
 import json
@@ -19,7 +18,7 @@ from fastapi import FastAPI, File, Header as _HistoryHeader, HTTPException, Quer
 from fastapi.middleware.cors import CORSMiddleware
 import joblib
 import numpy as np
-from PIL import Image, UnidentifiedImageError
+from PIL import Image
 
 from backend.db import (
     get_diagnosis_log,
@@ -540,34 +539,20 @@ def _scope_target_crop_probabilities(
     return top_label, normalized
 
 
-def _deterministic_fallback_markdown(contract_data: dict) -> str:
-    pred = contract_data.get("prediction", "Unknown")
-    probs = contract_data.get("probabilities", {})
-    prob_lines = "\n".join(f"- **{k}**: {v:.2%}" for k, v in probs.items()) or "- N/A"
-    rules = contract_data.get("truth_table_flags", [])
-    rule_rows = "\n".join(
-        f"| {r.get('rule', '')} | {r.get('status', '')} |" for r in rules
-    ) or "| N/A | N/A |"
-    drivers = contract_data.get("shap_drivers", [])
-    driver_lines = "\n".join(
-        f"- **{d.get('feature', '')} ({float(d.get('impact', 0.0)):+.2f})**: attribution"
-        for d in drivers
-    ) or "- N/A"
-
-    return (
-        f"### Diagnosis Summary\nPredicted target: **{pred}**.\n\n"
-        f"### Class Probabilities\n{prob_lines}\n\n"
-        f"### Agronomic Action Matrix\n| Agronomic Rule | Status |\n| --- | --- |\n{rule_rows}\n\n"
-        f"### Key Sensor Drivers (SHAP)\n{driver_lines}"
-    )
-
-
-def _build_fallback_markdown(contract_data: dict) -> str:
+def _build_fallback_markdown(
+    contract_data: dict,
+    report_source: str = "deterministic_fallback",
+) -> str:
     prediction = contract_data.get("prediction", "Unknown")
     lines = []
     for driver in contract_data.get("shap_drivers") or []:
+        if not isinstance(driver, dict):
+            continue
         feature = driver.get("feature", "Sensor")
-        impact = float(driver.get("impact", 0.0))
+        try:
+            impact = float(driver.get("impact", 0.0))
+        except (TypeError, ValueError):
+            continue
         if impact > 0:
             direction = "Positive contribution"
         elif impact < 0:
@@ -579,10 +564,11 @@ def _build_fallback_markdown(contract_data: dict) -> str:
             f"{direction} to the model score for {prediction}."
         )
     bullets = "\n".join(lines) or "- SHAP feature attribution unavailable."
-    try:
-        return assemble_markdown_report(contract_data, bullets)
-    except Exception:
-        return _deterministic_fallback_markdown(contract_data)
+    return assemble_markdown_report(
+        contract_data,
+        llm_driver_bullets=bullets,
+        report_source=report_source,
+    )
 
 
 def _build_markdown_report(
@@ -599,7 +585,10 @@ def _build_markdown_report(
         )
     except Exception as exc:
         logger.warning("LLM pipeline error (%s); using fallback report.", type(exc).__name__)
-        report = _build_fallback_markdown(contract_data)
+        report = _build_fallback_markdown(
+            contract_data,
+            report_source=f"deterministic_fallback ({type(exc).__name__})",
+        )
 
     notes = [*warnings, *(anomalies or [])]
     if notes:
@@ -787,9 +776,15 @@ async def diagnose_image(
     ]
     contract = {
         "prediction": top_label,
+        "prediction_type": "image_classification",
+        "confidence": round(float(top_conf), 4),
         "probabilities": probabilities,
+        "classification_status": classification_status,
+        "model_version": model_version,
         "truth_table_flags": truth_flags,
         "shap_drivers": [],
+        "counterfactuals": [],
+        "warnings": [],
     }
     markdown_report = _build_markdown_report(contract, [], [])
 
@@ -864,6 +859,7 @@ async def diagnose_image(
         gradcam_available=gradcam_result is not None,
         gradcam=gradcam_result,
         gradcam_message=gradcam_message,
+        markdown_metrics=markdown_report,
     )
 
 
@@ -947,37 +943,43 @@ def diagnose(payload: DiagnoseRequest, request: Request) -> DiagnosisOutput:
             for flag in truth_table_flags
         ]
         serialized_drivers = [
-            {"feature": drv.feature, "impact": drv.impact} for drv in shap_drivers
+            {"feature": drv.feature, "impact": drv.impact}
+            for drv in shap_drivers
         ]
 
-        contract_data = {
-            "prediction_type": getattr(request.app.state, "prediction_type", "diagnosis"),
+        contract_data: Dict[str, Any] = {
             "prediction": prediction,
+            "prediction_type": getattr(request.app.state, "prediction_type", "diagnosis"),
+            "confidence": max(probabilities.values()) if probabilities else None,
             "probabilities": probabilities,
-            "warnings": all_warnings,
-            "truth_table_flags": [
-                {"rule": flag.rule, "status": flag.status} for flag in truth_table_flags
-            ],
+            "truth_table_flags": serialized_flags,
             "shap_drivers": serialized_drivers,
+            "counterfactuals": [],
+            "warnings": all_warnings,
+            "input_payload": sanitized_values,
         }
 
         markdown_metrics = _build_markdown_report(
-            contract_data, validation_warnings, anomaly_flags
+            contract_data,
+            validation_warnings,
+            anomaly_flags,
         )
 
-        try:
-            save_diagnosis_log(
-                prediction=prediction,
-                probabilities=probabilities,
-                truth_table_flags=serialized_flags,
-                shap_drivers=serialized_drivers,
-                markdown_report=markdown_metrics,
-                input_payload=payload.model_dump(mode="json"),
-            )
-        except Exception as exc:
-            logger.warning("Failed to persist diagnosis log: %s", exc)
+        if getattr(request.app.state, "db_ready", False):
+            try:
+                save_diagnosis_log(
+                    prediction=prediction,
+                    probabilities=probabilities,
+                    truth_table_flags=serialized_flags,
+                    shap_drivers=serialized_drivers,
+                    markdown_report=markdown_metrics,
+                    input_payload=sanitized_values,
+                )
+            except Exception as exc:
+                logger.warning("Failed to persist sensor diagnosis log: %s", exc)
 
         return DiagnosisOutput(
+            counterfactuals=[],
             prediction=prediction,
             probabilities=probabilities,
             markdown_metrics=markdown_metrics,
@@ -989,131 +991,46 @@ def diagnose(payload: DiagnoseRequest, request: Request) -> DiagnosisOutput:
     except HTTPException:
         raise
     except Exception as exc:
-        logger.exception("Unhandled error in /diagnose: %s", exc)
+        logger.exception("Sensor diagnosis failed: %s", exc)
         raise HTTPException(
             status_code=500,
-            detail=f"Diagnosis failed: {type(exc).__name__}: {exc}",
+            detail="Sensor diagnosis failed.",
         ) from exc
 
 
-@app.get("/history", response_model=DiagnosisHistoryResponse, status_code=200)
-async def get_history(
+@app.get("/history", response_model=DiagnosisHistoryResponse)
+def get_history(
     request: Request,
     limit: int = Query(default=20, ge=1, le=100),
     offset: int = Query(default=0, ge=0),
 ) -> DiagnosisHistoryResponse:
-    if getattr(request.app.state, "db_ready", False) is False:
+    if not getattr(request.app.state, "db_ready", False):
         return DiagnosisHistoryResponse(items=[], total=0)
     try:
         rows = list_diagnosis_logs(limit=limit, offset=offset)
-        items = [DiagnosisHistoryItem.model_validate(row) for row in rows]
+        items = [DiagnosisHistoryItem.model_validate(r) for r in rows]
         return DiagnosisHistoryResponse(items=items, total=len(items))
     except Exception as exc:
-        logger.error("Failed to retrieve diagnosis history (%s).", type(exc).__name__)
-        raise HTTPException(
-            status_code=500,
-            detail="Failed to retrieve diagnosis history from database.",
-        ) from exc
+        logger.warning("Failed to fetch diagnosis history: %s", exc)
+        raise HTTPException(status_code=500, detail="Failed to load diagnosis history.") from exc
 
 
-@app.get("/history/{diagnosis_id}", response_model=DiagnosisHistoryItem, status_code=200)
-async def get_history_by_id(request: Request, diagnosis_id: int) -> DiagnosisHistoryItem:
-    if getattr(request.app.state, "db_ready", False) is False or diagnosis_id < 1:
-        raise HTTPException(status_code=404, detail="Diagnosis not found")
-    try:
-        row = get_diagnosis_log(diagnosis_id)
-    except Exception as exc:
-        logger.error("Failed to fetch diagnosis %s (%s).", diagnosis_id, type(exc).__name__)
-        raise HTTPException(
-            status_code=500,
-            detail="Failed to retrieve diagnosis record from database.",
-        ) from exc
-
+@app.get("/history/{log_id}", response_model=DiagnosisHistoryItem)
+def get_history_by_id(
+    log_id: int,
+    request: Request,
+    x_history_signature: Optional[str] = _HistoryHeader(default=None),
+) -> DiagnosisHistoryItem:
+    if not getattr(request.app.state, "db_ready", False):
+        raise HTTPException(status_code=503, detail="Database unavailable")
+    secret = (os.getenv("HISTORY_SIGNING_SECRET") or "").strip()
+    if secret and x_history_signature:
+        expected = _history_hmac.new(
+            secret.encode("utf-8"), str(log_id).encode("utf-8"), "sha256"
+        ).hexdigest()
+        if not _history_hmac.compare_digest(expected, x_history_signature.strip()):
+            raise HTTPException(status_code=403, detail="Invalid history signature")
+    row = get_diagnosis_log(log_id)
     if row is None:
         raise HTTPException(status_code=404, detail="Diagnosis not found")
     return DiagnosisHistoryItem.model_validate(row)
-
-
-def _history_require_admin(provided_key: str | None) -> None:
-    configured_key = os.environ.get("HISTORY_ADMIN_KEY", "")
-    if len(configured_key) < 24:
-        raise HTTPException(
-            status_code=503,
-            detail="History deletion is not configured on the server.",
-        )
-    if not provided_key or not _history_hmac.compare_digest(provided_key, configured_key):
-        raise HTTPException(status_code=403, detail="Invalid History admin key.")
-
-
-def _history_connect():
-    database_url = os.environ.get("DATABASE_URL", "")
-    if not database_url:
-        raise HTTPException(status_code=503, detail="History database is unavailable.")
-    try:
-        import psycopg
-    except ImportError:
-        import psycopg2 as psycopg
-    return psycopg.connect(database_url)
-
-
-@app.delete("/history/{record_id}")
-def delete_history_record(
-    record_id: int,
-    x_history_admin_key: str | None = _HistoryHeader(default=None, alias="X-History-Admin-Key"),
-):
-    _history_require_admin(x_history_admin_key)
-    if record_id < 1:
-        raise HTTPException(status_code=400, detail="Invalid diagnosis ID.")
-
-    try:
-        conn = _history_connect()
-    except HTTPException:
-        raise
-    except Exception as exc:
-        logger.error("Failed to connect to history database (%s).", type(exc).__name__)
-        raise HTTPException(status_code=500, detail="Unable to connect to history database.") from exc
-
-    try:
-        with conn.cursor() as cursor:
-            cursor.execute("DELETE FROM diagnosis_logs WHERE id = %s RETURNING id", (record_id,))
-            deleted = cursor.fetchone()
-        conn.commit()
-    except Exception as exc:
-        conn.rollback()
-        logger.error("Failed to delete history record (%s).", type(exc).__name__)
-        raise HTTPException(status_code=500, detail="Failed to delete diagnosis.") from exc
-    finally:
-        conn.close()
-
-    if deleted is None:
-        raise HTTPException(status_code=404, detail="Diagnosis not found.")
-    return {"deleted": True, "id": record_id}
-
-
-@app.delete("/history")
-def clear_all_diagnosis_history(
-    x_history_admin_key: str | None = _HistoryHeader(default=None, alias="X-History-Admin-Key"),
-):
-    _history_require_admin(x_history_admin_key)
-
-    try:
-        conn = _history_connect()
-    except HTTPException:
-        raise
-    except Exception as exc:
-        logger.error("Failed to connect to history database (%s).", type(exc).__name__)
-        raise HTTPException(status_code=500, detail="Unable to connect to history database.") from exc
-
-    try:
-        with conn.cursor() as cursor:
-            cursor.execute("DELETE FROM diagnosis_logs")
-            deleted_count = cursor.rowcount
-        conn.commit()
-    except Exception as exc:
-        conn.rollback()
-        logger.error("Failed to clear diagnosis history (%s).", type(exc).__name__)
-        raise HTTPException(status_code=500, detail="Failed to clear diagnosis history.") from exc
-    finally:
-        conn.close()
-
-    return {"deleted": True, "deleted_count": deleted_count}

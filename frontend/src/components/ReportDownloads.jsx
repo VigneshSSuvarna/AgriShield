@@ -50,16 +50,30 @@ export default function ReportDownloads({ markdown = '', isDemo = false }) {
           continue
         }
 
-        const heading = line.match(/^(#{1,3})\s+/)
+        // Skip horizontal divider lines and GFM table alignment rows
+        if (/^([-*_])\1{2,}$/.test(line)) {
+          y += 2
+          continue
+        }
+        if (/^\|?[\s:-]+\|[\s|:-]*$/.test(line) && line.includes('-')) {
+          continue
+        }
+
+        const heading = line.match(/^(#{1,4})\s+/)
         if (heading) line = line.slice(heading[0].length)
 
         line = line
           .replace(/!\[([^\]]*)\]\([^)]+\)/g, '$1')
           .replace(/\[([^\]]+)\]\([^)]+\)/g, '$1')
+          .replace(/→/g, '->')
           .replace(/[*_`]/g, '')
           .replace(/^\s*[-+]\s+/, '- ')
           .replace(/\|/g, ' | ')
           .replace(/[^\x20-\x7E\u00A0-\u00FF]/g, ' ')
+          .replace(/\s{2,}/g, ' ')
+          .trim()
+
+        if (!line) continue
 
         const size = heading ? 12 : 10
         pdf.setFont('helvetica', heading ? 'bold' : 'normal')
@@ -68,7 +82,7 @@ export default function ReportDownloads({ markdown = '', isDemo = false }) {
 
         const wrapped = pdf.splitTextToSize(line, 174)
         for (const text of wrapped) {
-          if (y > height - 20) {
+          if (y > height - 22) {
             pdf.addPage()
             y = 22
           }
@@ -76,6 +90,17 @@ export default function ReportDownloads({ markdown = '', isDemo = false }) {
           y += heading ? 6.5 : 5.5
         }
         y += heading ? 3 : 1
+      }
+
+      const totalPages = pdf.getNumberOfPages()
+      for (let page = 1; page <= totalPages; page += 1) {
+        pdf.setPage(page)
+        pdf.setFont('helvetica', 'normal')
+        pdf.setFontSize(8.5)
+        pdf.setTextColor(110, 120, 115)
+        pdf.text(`Page ${page} of ${totalPages}`, width - 18, height - 10, {
+          align: 'right',
+        })
       }
 
       pdf.save(filename('pdf'))
