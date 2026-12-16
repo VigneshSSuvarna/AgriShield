@@ -33,6 +33,7 @@ from backend.db import (
     get_diagnosis_log,
     get_user_by_email,
     init_db,
+    clear_diagnosis_logs,
     list_diagnosis_logs,
     save_diagnosis_log,
 )
@@ -1129,6 +1130,30 @@ def get_history_item(log_id: int, request: Request) -> DiagnosisHistoryItem:
     if row is None:
         raise HTTPException(status_code=404, detail="Diagnosis log not found.")
     return DiagnosisHistoryItem.model_validate(row)
+
+
+@app.delete("/history")
+def delete_history(
+    request: Request,
+    x_history_admin_key: Optional[str] = _HistoryHeader(default=None, alias="X-History-Admin-Key"),
+    x_admin_token: Optional[str] = _HistoryHeader(default=None, alias="X-Admin-Token"),
+) -> dict:
+    if not getattr(request.app.state, "db_ready", False):
+        raise HTTPException(status_code=503, detail="Database unavailable.")
+
+    admin_token = (os.getenv("HISTORY_ADMIN_TOKEN") or "").strip()
+    if admin_token:
+        provided = (x_history_admin_key or x_admin_token or "").strip()
+        if not provided or not _history_hmac.compare_digest(provided, admin_token):
+            raise HTTPException(status_code=403, detail="Invalid or missing admin key.")
+
+    try:
+        clear_diagnosis_logs()
+    except Exception as exc:
+        logger.exception("Failed to clear diagnosis history: %s", exc)
+        raise HTTPException(status_code=500, detail="Failed to clear diagnosis history.") from exc
+
+    return {"status": "cleared"}
 
 @app.post("/auth/register", response_model=AuthTokenResponse, status_code=201)
 def auth_register(payload: RegisterRequest, request: Request) -> AuthTokenResponse:
