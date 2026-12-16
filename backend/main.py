@@ -72,7 +72,10 @@ ALLOWED_IMAGE_EXTENSIONS = {".jpg", ".jpeg", ".png", ".webp"}
 ALLOWED_IMAGE_CONTENT_TYPES = {"image/jpeg", "image/png", "image/webp"}
 IMAGE_SIZE = (224, 224)
 MIN_IMAGE_CONFIDENCE = 0.75
+MIN_IMAGE_PROBABILITY_MARGIN = 0.15
 MIN_SATURATED_PIXEL_RATIO = 0.05
+MIN_LEAF_GREEN_FRACTION = 0.10
+MIN_LEAF_EDGE_DENSITY = 0.08
 SUPPORTED_CROP_PREFIXES = (
     "Corn_(maize)___",
     "Potato___",
@@ -373,6 +376,39 @@ def _has_leaf_color_signal(batch: np.ndarray) -> bool:
     )
     saturated_pixels = (channel_max > 24) & (saturation > 0.12)
     return float(np.mean(saturated_pixels)) >= MIN_SATURATED_PIXEL_RATIO
+
+
+def _has_supported_leaf_structure(batch: np.ndarray) -> bool:
+    """Reject uniform, low-detail, or non-foliage images using image structure."""
+    rgb = np.clip((batch[0] + 1.0) * 127.5, 0, 255)
+    red = rgb[:, :, 0]
+    green = rgb[:, :, 1]
+    blue = rgb[:, :, 2]
+
+    green_pixels = (
+        (green >= 35)
+        & (green > red * 1.05)
+        & (green > blue * 1.02)
+    )
+    green_fraction = float(np.mean(green_pixels))
+
+    gray_variance = float(
+        np.mean(np.var(rgb, axis=2))
+    )
+    edge_x = np.abs(np.diff(rgb, axis=1)).mean(axis=2)
+    edge_y = np.abs(np.diff(rgb, axis=0)).mean(axis=2)
+    edge_strength = np.concatenate((edge_x, edge_y), axis=None)
+    edge_density = float(np.mean(edge_strength > 18))
+
+    foliage_pixels = (
+        green_fraction >= MIN_LEAF_GREEN_FRACTION
+        and gray_variance >= 15.0
+    )
+    structurally_leaf_like = (
+        edge_density >= MIN_LEAF_EDGE_DENSITY
+        or (green_fraction >= 0.20 and gray_variance >= 30.0)
+    )
+    return foliage_pixels and structurally_leaf_like
 
 
 @asynccontextmanager
@@ -829,6 +865,23 @@ async def diagnose_image(
             gradcam_message="Heatmap unavailable for unsupported images.",
         )
 
+    if not _has_supported_leaf_structure(batched_nhwc):
+        return ImageDiagnosisResponse(
+            prediction="Unsupported image",
+            confidence=0.0,
+            probabilities={},
+            is_low_confidence=True,
+            model_version=model_version,
+            message=(
+                "The image does not show enough clear leaf structure, foliage, or "
+                "colour detail. Upload a close-up photograph of one tomato, potato, "
+                "or corn leaf."
+            ),
+            classification_status="unsupported",
+            gradcam_available=False,
+            gradcam=None,
+            gradcam_message="Heatmap unavailable for unsupported images.",
+        )
     try:
         top_label, top_conf, probabilities = await asyncio.to_thread(
             _run_leaf_classifier,
@@ -862,7 +915,16 @@ async def diagnose_image(
             gradcam_message="Heatmap unavailable for unsupported images.",
         )
 
-    is_low_confidence = bool(top_conf < threshold)
+    ranked_probabilities = sorted(probabilities.values(), reverse=True)
+    probability_margin = (
+        top_conf - ranked_probabilities[1]
+        if len(ranked_probabilities) > 1
+        else top_conf
+    )
+    is_low_confidence = bool(
+        top_conf < threshold
+        or probability_margin < MIN_IMAGE_PROBABILITY_MARGIN
+    )
     classification_status = (
         "uncertain"
         if is_low_confidence
@@ -872,8 +934,10 @@ async def diagnose_image(
     )
     message = (
         "Could not confidently confirm a tomato, potato, or corn leaf. "
-        "This model is trained only on those three crops; upload a clear, "
-        "close-up photo of one leaf."
+        "This model is trained only on those three crops. "
+        "The image was not assigned to a disease because it is outside the "
+        "model's confident supported-crop range; upload a clear, close-up "
+        "photo of one tomato, potato, or corn leaf."
         if is_low_confidence
         else None
     )
@@ -1142,10 +1206,15 @@ def delete_history(
         raise HTTPException(status_code=503, detail="Database unavailable.")
 
     admin_token = (os.getenv("HISTORY_ADMIN_TOKEN") or "").strip()
-    if admin_token:
-        provided = (x_history_admin_key or x_admin_token or "").strip()
-        if not provided or not _history_hmac.compare_digest(provided, admin_token):
-            raise HTTPException(status_code=403, detail="Invalid or missing admin key.")
+    if not admin_token:
+        raise HTTPException(
+            status_code=503,
+            detail="History deletion is not configured on the server.",
+        )
+
+    provided = (x_history_admin_key or x_admin_token or "").strip()
+    if not provided or not _history_hmac.compare_digest(provided, admin_token):
+        raise HTTPException(status_code=403, detail="Invalid or missing admin key.")
 
     try:
         clear_diagnosis_logs()

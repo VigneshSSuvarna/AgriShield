@@ -51,6 +51,37 @@ def test_health_and_history_endpoints():
             assert missing.json()["detail"] == "Diagnosis log not found."
 
 
+def test_delete_history_fails_closed_when_admin_token_is_unconfigured():
+    with (
+        patch.dict("os.environ", {"HISTORY_ADMIN_TOKEN": ""}),
+        patch("backend.main.clear_diagnosis_logs") as clear_logs,
+        TestClient(app) as client,
+    ):
+        client.app.state.db_ready = True
+        response = client.delete("/history")
+
+    assert response.status_code == 503
+    clear_logs.assert_not_called()
+
+
+def test_delete_history_requires_and_accepts_admin_token():
+    with (
+        patch.dict("os.environ", {"HISTORY_ADMIN_TOKEN": "test-history-token"}),
+        patch("backend.main.clear_diagnosis_logs") as clear_logs,
+        TestClient(app) as client,
+    ):
+        client.app.state.db_ready = True
+        unauthorized = client.delete("/history")
+        authorized = client.delete(
+            "/history",
+            headers={"X-Admin-Token": "test-history-token"},
+        )
+
+    assert unauthorized.status_code == 403
+    assert authorized.status_code == 200
+    clear_logs.assert_called_once_with()
+
+
 def test_diagnose_and_diagnose_image():
     saved_row = {
         "id": 2,
