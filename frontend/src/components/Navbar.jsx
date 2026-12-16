@@ -1,6 +1,8 @@
 import { BrandLeafMark } from './BotanicalIcons'
+import { useAuth } from '../auth/AuthContext'
 
 function Navbar({ page, setPage }) {
+  const { user, logout } = useAuth()
   const links = [
     { id: 'home', label: 'Home' },
     { id: 'detection', label: 'Detect Disease' },
@@ -41,6 +43,24 @@ function Navbar({ page, setPage }) {
               {link.label}
             </button>
           ))}
+
+          {user && (
+            <div className="flex items-center gap-3 border-l border-rule pl-4">
+              <span className="font-mono text-xs text-ink-muted">
+                {user.name}
+              </span>
+              <button
+                type="button"
+                onClick={() => {
+                  window.location.hash = '#/'
+                  logout()
+                }}
+                className="rounded border border-rule-strong px-2.5 py-1 text-xs font-medium text-ink transition-colors duration-150 hover:border-accent hover:text-accent"
+              >
+                Log out
+              </button>
+            </div>
+          )}
         </div>
 
       </nav>

@@ -1,0 +1,149 @@
+/* Scoped landing page styles — imported only by LandingPage.jsx */
+
+html.ag-smooth-scroll {
+  scroll-behavior: smooth;
+}
+
+.ag-landing {
+  --ag-forest: #0E1A12;
+  --ag-forest-layer: #14261A;
+  --ag-forest-rule: #243B2B;
+  background-color: #F6F2E9;
+  color: #1F2A1E;
+  font-family: "Instrument Sans", sans-serif;
+  line-height: 1.6;
+  overflow-x: hidden;
+  min-height: 100vh;
+}
+
+.ag-landing h1,
+.ag-landing h2,
+.ag-landing h3,
+.ag-landing h4 {
+  font-family: "Fraunces", Georgia, serif;
+  letter-spacing: -0.02em;
+}
+
+/* Slow, restrained cinematic reveals */
+.ag-landing .ag-reveal-item {
+  opacity: 0;
+  transform: translateY(32px);
+  transition:
+    opacity 1s cubic-bezier(0.16, 1, 0.3, 1),
+    transform 1s cubic-bezier(0.16, 1, 0.3, 1);
+  will-change: opacity, transform;
+}
+
+.ag-landing .ag-reveal-item.is-visible {
+  opacity: 1;
+  transform: translateY(0);
+}
+
+/* Marquee track */
+@keyframes ag-marquee-scroll {
+  0% {
+    transform: translate3d(0, 0, 0);
+  }
+  100% {
+    transform: translate3d(-50%, 0, 0);
+  }
+}
+
+.ag-landing .ag-marquee-track {
+  display: flex;
+  width: max-content;
+  animation: ag-marquee-scroll 42s linear infinite;
+  will-change: transform;
+}
+
+.ag-landing .ag-marquee-root:hover .ag-marquee-track,
+.ag-landing .ag-marquee-root:focus-within .ag-marquee-track {
+  animation-play-state: paused;
+}
+
+/* Tab progress bar */
+@keyframes ag-tab-progress {
+  from {
+    transform: scaleX(0);
+  }
+  to {
+    transform: scaleX(1);
+  }
+}
+
+.ag-landing .ag-tab-progress-bar {
+  transform-origin: left center;
+  animation: ag-tab-progress 8s linear forwards;
+}
+
+.ag-landing .ag-tab-carousel-paused .ag-tab-progress-bar {
+  animation-play-state: paused;
+}
+
+/* Capability row underline draw */
+.ag-landing .ag-row-underline {
+  transform: scaleX(0);
+  transform-origin: left center;
+  transition: transform 0.4s cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.ag-landing .group:hover .ag-row-underline,
+.ag-landing .group:focus-visible .ag-row-underline {
+  transform: scaleX(1);
+}
+
+/* Hero initial settle */
+@keyframes ag-hero-settle {
+  0% {
+    transform: scale(1.12);
+  }
+  100% {
+    transform: scale(1.02);
+  }
+}
+
+.ag-landing .ag-hero-settle {
+  animation: ag-hero-settle 2.4s cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+/* Honor reduced motion & user motion toggle */
+@media (prefers-reduced-motion: reduce) {
+  html.ag-smooth-scroll {
+    scroll-behavior: auto;
+  }
+  .ag-landing .ag-reveal-item {
+    opacity: 1 !important;
+    transform: none !important;
+    transition: none !important;
+  }
+  .ag-landing .ag-marquee-track {
+    animation: none !important;
+  }
+  .ag-landing .ag-tab-progress-bar {
+    animation: none !important;
+    transform: scaleX(1) !important;
+  }
+  .ag-landing .ag-hero-settle {
+    animation: none !important;
+    transform: scale(1) !important;
+  }
+}
+
+.ag-landing[data-motion="paused"] .ag-reveal-item {
+  opacity: 1 !important;
+  transform: none !important;
+  transition: none !important;
+}
+
+.ag-landing[data-motion="paused"] .ag-marquee-track {
+  animation: none !important;
+}
+
+.ag-landing[data-motion="paused"] .ag-tab-progress-bar {
+  animation-play-state: paused !important;
+}
+
+.ag-landing[data-motion="paused"] .ag-hero-settle {
+  animation: none !important;
+  transform: scale(1) !important;
+}
