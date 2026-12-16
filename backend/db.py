@@ -301,3 +301,11 @@ def save_diagnosis(
         created_at=created_at,
         user_id=user_id,
     )
+
+
+def clear_diagnosis_logs() -> None:
+    """Delete all rows from diagnosis_logs and restart its identity sequence."""
+    with _connect() as conn:
+        with conn.cursor() as cur:
+            cur.execute("TRUNCATE TABLE diagnosis_logs RESTART IDENTITY;")
+        conn.commit()

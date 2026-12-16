@@ -189,13 +189,13 @@ function History({ setPage }) {
                 </tr>
               </thead>
               <tbody className="divide-y divide-rule">
-                {items.map((row) => (
+                {items.map((row, index) => (
                   <tr
                     key={row.id}
                     className={row.id === selectedId ? 'bg-paper-alt/60' : ''}
                   >
                     <td className="px-4 py-3 font-mono text-xs text-ink-muted">
-                      #{row.id}
+                      #{items.length - index}
                     </td>
                     <td className="px-4 py-3 font-medium text-ink">
                       {row.prediction}
