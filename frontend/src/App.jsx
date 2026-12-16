@@ -11,8 +11,9 @@ import {
   predictSensorDiagnosis,
 } from './services/api'
 
-function App({ initialPage = 'detection' }) {
+function App({ initialPage = 'home' }) {
   const [page, setPage] = useState(initialPage)
+
   const [selectedImage, setSelectedImage] = useState(null)
   const [prediction, setPrediction] = useState(null)
   const [demoMode, setDemoMode] = useState(true)
