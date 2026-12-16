@@ -1,4 +1,4 @@
-﻿import { useEffect, useRef } from 'react'
+import { useEffect, useRef } from 'react'
 import { diseases } from '../data/diseases'
 import {
   agronomicDisclaimer,
@@ -7,6 +7,9 @@ import {
 import TruthTableCard from '../components/TruthTableCard'
 import MarkdownReport from '../components/MarkdownReport'
 import RetailLocatorCard from '../components/RetailLocatorCard'
+import ActionGuidanceCard from '../components/ActionGuidanceCard'
+import GradCAMCard from '../components/GradCAMCard'
+import CounterfactualCard from '../components/CounterfactualCard'
 
 function formatClassLabel(rawLabel) {
   const matched = diseases.find((item) => item.modelLabel === rawLabel)
@@ -483,6 +486,20 @@ ${verification}
         </section>
       )}
 
+      {/* Grad-CAM Visual Explanation (shown for real backend image results) */}
+      {!isDemo && (
+        <GradCAMCard
+          image={image}
+          gradcam={result.gradcam}
+          gradcamAvailable={Boolean(result.gradcam_available)}
+          gradcamMessage={result.gradcam_message || ''}
+          isUnsupported={isUnsupported}
+          isLowConfidence={isLowConfidence}
+          diseaseName={diseaseName}
+          isHealthy={status === 'Healthy'}
+        />
+      )}
+
       {/* Symptoms, Recommendations, and Cause (hidden when low-confidence) */}
       {!isLowConfidence && !isUnsupported && (
         <>
@@ -651,6 +668,15 @@ ${verification}
           </ul>
         </section>
       )}
+      {/* Post-diagnosis Farmer Guidance Checklist */}
+      {!isDemo && (
+        <ActionGuidanceCard
+          diagnosis={result}
+          disease={disease}
+          recommendations={recommendations}
+        />
+      )}
+      {!isDemo && <CounterfactualCard counterfactuals={result?.counterfactuals || []} />}
 
       {/* Interactive truth table component */}
       <TruthTableCard

@@ -1,8 +1,8 @@
 from __future__ import annotations
 
+from datetime import datetime, timezone
 import json
 import os
-from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
@@ -14,9 +14,29 @@ from psycopg.rows import dict_row
 _BACKEND_DIR = Path(__file__).resolve().parent
 load_dotenv(_BACKEND_DIR / ".env")
 
-_CREATE_TABLE_SQL = """
+
+class DuplicateEmailError(Exception):
+    """Raised when attempting to register a user email that already exists."""
+
+
+_CREATE_TABLES_SQL = """
+CREATE TABLE IF NOT EXISTS users (
+    id SERIAL PRIMARY KEY,
+    email VARCHAR(255) NOT NULL UNIQUE,
+    full_name VARCHAR(120),
+    password_hash TEXT NOT NULL,
+    role VARCHAR(32) NOT NULL DEFAULT 'farmer',
+    is_active BOOLEAN NOT NULL DEFAULT TRUE,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE INDEX IF NOT EXISTS idx_users_email
+    ON users (email);
+
 CREATE TABLE IF NOT EXISTS diagnosis_logs (
     id SERIAL PRIMARY KEY,
+    user_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     prediction TEXT NOT NULL,
     probabilities JSONB NOT NULL,
@@ -26,8 +46,14 @@ CREATE TABLE IF NOT EXISTS diagnosis_logs (
     input_payload JSONB
 );
 
+ALTER TABLE diagnosis_logs
+    ADD COLUMN IF NOT EXISTS user_id INTEGER REFERENCES users(id) ON DELETE SET NULL;
+
 CREATE INDEX IF NOT EXISTS idx_diagnosis_logs_created_at
     ON diagnosis_logs (created_at DESC, id DESC);
+
+CREATE INDEX IF NOT EXISTS idx_diagnosis_logs_user_id
+    ON diagnosis_logs (user_id);
 """
 
 
@@ -48,11 +74,95 @@ def _connect() -> psycopg.Connection[Any]:
 
 
 def init_db() -> None:
-    """Create diagnosis_logs table and index if they do not already exist."""
+    """Create users and diagnosis_logs tables and indexes if they do not exist."""
     with _connect() as conn:
         with conn.cursor() as cur:
-            cur.execute(_CREATE_TABLE_SQL)
+            cur.execute(_CREATE_TABLES_SQL)
         conn.commit()
+
+
+def create_user(
+    *,
+    email: str,
+    password_hash: str,
+    full_name: Optional[str] = None,
+    role: str = "farmer",
+) -> Dict[str, Any]:
+    """Insert a new user credential record and return safe profile fields."""
+    normalized_email = email.strip().lower()
+    cleaned_name = (
+        full_name.strip()
+        if isinstance(full_name, str) and full_name.strip()
+        else None
+    )
+
+    insert_sql = """
+    INSERT INTO users (email, full_name, password_hash, role)
+    VALUES (%s, %s, %s, %s)
+    RETURNING id, email, full_name, role, is_active, created_at, updated_at;
+    """
+
+    try:
+        with _connect() as conn:
+            with conn.cursor() as cur:
+                cur.execute(
+                    insert_sql,
+                    (normalized_email, cleaned_name, password_hash, role),
+                )
+                row = cur.fetchone()
+            conn.commit()
+    except psycopg.errors.UniqueViolation as exc:
+        raise DuplicateEmailError("An account with this email already exists.") from exc
+
+    return dict(row) if row is not None else {}
+
+
+def get_user_by_email(email: str) -> Optional[Dict[str, Any]]:
+    """Fetch user record (including password_hash) by normalized email."""
+    normalized_email = email.strip().lower()
+    query_sql = """
+    SELECT
+        id,
+        email,
+        full_name,
+        password_hash,
+        role,
+        is_active,
+        created_at,
+        updated_at
+    FROM users
+    WHERE email = %s;
+    """
+
+    with _connect() as conn:
+        with conn.cursor() as cur:
+            cur.execute(query_sql, (normalized_email,))
+            row = cur.fetchone()
+
+    return dict(row) if row is not None else None
+
+
+def get_user_by_id(user_id: int) -> Optional[Dict[str, Any]]:
+    """Fetch public/safe user profile fields by user ID."""
+    query_sql = """
+    SELECT
+        id,
+        email,
+        full_name,
+        role,
+        is_active,
+        created_at,
+        updated_at
+    FROM users
+    WHERE id = %s;
+    """
+
+    with _connect() as conn:
+        with conn.cursor() as cur:
+            cur.execute(query_sql, (int(user_id),))
+            row = cur.fetchone()
+
+    return dict(row) if row is not None else None
 
 
 def save_diagnosis_log(
@@ -64,6 +174,7 @@ def save_diagnosis_log(
     markdown_report: str,
     input_payload: Optional[Dict[str, Any]] = None,
     created_at: Optional[datetime] = None,
+    user_id: Optional[int] = None,
 ) -> Dict[str, Any]:
     """Insert a completed diagnosis record and return the stored row."""
     timestamp = created_at or datetime.now(timezone.utc)
@@ -72,6 +183,7 @@ def save_diagnosis_log(
 
     insert_sql = """
     INSERT INTO diagnosis_logs (
+        user_id,
         created_at,
         prediction,
         probabilities,
@@ -80,9 +192,10 @@ def save_diagnosis_log(
         markdown_report,
         input_payload
     )
-    VALUES (%s, %s, %s::jsonb, %s::jsonb, %s::jsonb, %s, %s::jsonb)
+    VALUES (%s, %s, %s, %s::jsonb, %s::jsonb, %s::jsonb, %s, %s::jsonb)
     RETURNING
         id,
+        user_id,
         created_at,
         prediction,
         probabilities,
@@ -93,6 +206,7 @@ def save_diagnosis_log(
     """
 
     params = (
+        user_id,
         timestamp,
         prediction,
         json.dumps(probabilities),
@@ -119,6 +233,7 @@ def list_diagnosis_logs(limit: int = 20, offset: int = 0) -> List[Dict[str, Any]
     query_sql = """
     SELECT
         id,
+        user_id,
         created_at,
         prediction,
         probabilities,
@@ -144,6 +259,7 @@ def get_diagnosis_log(log_id: int) -> Optional[Dict[str, Any]]:
     query_sql = """
     SELECT
         id,
+        user_id,
         created_at,
         prediction,
         probabilities,
@@ -161,3 +277,27 @@ def get_diagnosis_log(log_id: int) -> Optional[Dict[str, Any]]:
             row = cur.fetchone()
 
     return dict(row) if row is not None else None
+
+
+def save_diagnosis(
+    *,
+    prediction: str,
+    probabilities: Dict[str, Any],
+    truth_table_flags: List[Dict[str, Any]],
+    shap_drivers: List[Dict[str, Any]],
+    markdown_report: str,
+    input_payload: Optional[Dict[str, Any]] = None,
+    created_at: Optional[datetime] = None,
+    user_id: Optional[int] = None,
+) -> Dict[str, Any]:
+    """Alias for save_diagnosis_log persisting markdown_report in PostgreSQL."""
+    return save_diagnosis_log(
+        prediction=prediction,
+        probabilities=probabilities,
+        truth_table_flags=truth_table_flags,
+        shap_drivers=shap_drivers,
+        markdown_report=markdown_report,
+        input_payload=input_payload,
+        created_at=created_at,
+        user_id=user_id,
+    )

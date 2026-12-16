@@ -11,13 +11,15 @@ import {
   predictSensorDiagnosis,
 } from './services/api'
 
-function App() {
-  const [page, setPage] = useState('home')
+function App({ initialPage = 'home' }) {
+  const [page, setPage] = useState(initialPage)
+
   const [selectedImage, setSelectedImage] = useState(null)
   const [prediction, setPrediction] = useState(null)
   const [demoMode, setDemoMode] = useState(true)
   const [isLoading, setIsLoading] = useState(false)
   const [error, setError] = useState('')
+
   const [backendHealth, setBackendHealth] = useState({
     checked: false,
     reachable: false,
@@ -28,6 +30,7 @@ function App() {
     error: null,
     url: '',
   })
+
   const abortControllerRef = useRef(null)
   const healthControllerRef = useRef(null)
 
@@ -72,14 +75,18 @@ function App() {
     return () => {
       clearTimeout(timerId)
     }
-  }, [backendHealth.checked, backendHealth.reachable, runHealthCheck])
+  }, [
+    backendHealth.checked,
+    backendHealth.reachable,
+    runHealthCheck,
+  ])
 
   const retryHealthCheck = useCallback(() => {
     runHealthCheck()
   }, [runHealthCheck])
 
   const backendReady = Boolean(
-    backendHealth.reachable && backendHealth.image_model_loaded
+    backendHealth.reachable
   )
 
   function navigateTo(newPage) {
@@ -87,6 +94,7 @@ function App() {
       abortControllerRef.current.abort()
       abortControllerRef.current = null
     }
+
     setIsLoading(false)
 
     if (newPage !== 'results') {
@@ -104,11 +112,13 @@ function App() {
       abortControllerRef.current.abort()
       abortControllerRef.current = null
     }
+
     setIsLoading(false)
     setError('Detection cancelled.')
   }
 
-  // Request a real prediction from the backend
+  // Perform image detection and optional sensor analysis.
+  // Feature 4 and Feature 6 results are preserved here.
   async function handleDetection(image, sensorPayload = null) {
     if (!image || isLoading) return
 
@@ -119,6 +129,7 @@ function App() {
     setIsLoading(true)
 
     try {
+      // STEP 1: Existing image detection
       const imageResult = await predictLeafDisease(image, {
         signal: controller.signal,
       })
@@ -131,52 +142,141 @@ function App() {
         !Number.isFinite(Number(imageResult.confidence))
       ) {
         throw new Error(
-          'The backend returned an incomplete prediction.'
+          'The backend returned an incomplete image prediction.'
         )
       }
 
-      let combinedResult = { ...imageResult }
+      // Preserve all existing image and Grad-CAM fields.
+      let combinedResult = {
+        ...imageResult,
+      }
 
-      if (
-        sensorPayload &&
-        !['unsupported', 'uncertain'].includes(imageResult.classification_status)
-      ) {
+      // STEP 2: Analyze sensors whenever all readings
+      // were provided, independently of image confidence.
+      if (sensorPayload) {
         try {
-          const sensorResult = await predictSensorDiagnosis(sensorPayload, {
-            signal: controller.signal,
-          })
+          const sensorResult = await predictSensorDiagnosis(
+            sensorPayload,
+            {
+              signal: controller.signal,
+            }
+          )
+
+          if (!sensorResult || typeof sensorResult !== 'object') {
+            throw new Error(
+              'The backend returned an invalid sensor response.'
+            )
+          }
+
+          // FEATURE 4 FIX:
+          // Previously the counterfactuals field was missing
+          // from this merge, causing the Results card to remain
+          // empty even when the backend supplied adjustments.
+
+          const counterfactuals = Array.isArray(
+            sensorResult.counterfactuals
+          )
+            ? sensorResult.counterfactuals
+            : []
+
+          // FEATURE 6:
+          // Keep the complete sensor agronomic report, rather
+          // than losing it when combining image/sensor output.
+
+          const sensorReport =
+            typeof sensorResult.markdown_metrics === 'string'
+              ? sensorResult.markdown_metrics
+              : ''
+
           combinedResult = {
             ...combinedResult,
-            sensor_prediction: sensorResult.prediction,
-            sensor_probabilities: sensorResult.probabilities,
-            truth_table_flags: sensorResult.truth_table_flags,
-            shap_drivers: sensorResult.shap_drivers,
-            shap_available: sensorResult.shap_available,
-            markdown_metrics: sensorResult.markdown_metrics,
-            warnings: sensorResult.warnings,
+
+            // Sensor prediction and model explanations
+            sensor_prediction:
+              sensorResult.prediction ?? null,
+
+            sensor_probabilities:
+              sensorResult.probabilities ?? {},
+
+            truth_table_flags:
+              sensorResult.truth_table_flags ?? [],
+
+            shap_drivers:
+              sensorResult.shap_drivers ?? [],
+
+            shap_available:
+              Boolean(sensorResult.shap_available),
+
+            // FEATURE 4: Now sent to Results.jsx
+            counterfactuals,
+
+            // FEATURE 6: Six-section Markdown report
+            markdown_metrics: [
+              imageResult.markdown_metrics?.trim()
+                ? `# Leaf Image Diagnosis Report\n\n${imageResult.markdown_metrics}`
+                : '',
+              sensorReport.trim()
+                ? `# Sensor & Agronomic Rule Report\n\n${sensorReport}`
+                : '',
+            ]
+              .filter(Boolean)
+              .join('\n\n---\n\n'),
+
+            warnings:
+              sensorResult.warnings ?? [],
+
+            // Preserve existing image analysis fields
+            gradcam: imageResult.gradcam,
+            gradcam_available:
+              imageResult.gradcam_available,
+            gradcam_message:
+              imageResult.gradcam_message,
+
+            // Helpful diagnostic metadata
+            sensor_analysis_available: true,
+            sensor_error: null,
+          }
+
+          // Keep the image classification status unchanged.
+          // Sensor rules must not turn an unsupported image
+          // into a confirmed plant disease diagnosis.
+
+          if (
+            ['unsupported', 'uncertain'].includes(
+              imageResult.classification_status
+            )
+          ) {
+            combinedResult.sensor_warning =
+              'The image classification is unsupported or uncertain. ' +
+              'Sensor findings are a separate agronomic assessment.'
           }
         } catch (sensorErr) {
           if (sensorErr?.isCanceled) {
             throw sensorErr
           }
+
+          // Keep image results even if sensor analysis fails.
           combinedResult = {
             ...combinedResult,
+            sensor_analysis_available: false,
+            counterfactuals: [],
             sensor_error:
-              sensorErr.message || 'Sensor analysis unavailable.',
+              sensorErr?.message ||
+              'Sensor analysis unavailable.',
           }
         }
-      } else if (sensorPayload) {
-        combinedResult.sensor_error =
-          'Sensor analysis was skipped because a supported leaf was not confirmed.'
       }
+
+      // STEP 3: Display the combined real results.
+      if (controller.signal.aborted) return
 
       setBackendHealth((prev) => ({
         ...prev,
         checked: true,
         reachable: true,
-        image_model_loaded: true,
         error: null,
       }))
+
       setSelectedImage(image)
       setPrediction(combinedResult)
       setDemoMode(false)
@@ -186,17 +286,20 @@ function App() {
       if (err?.isCanceled) {
         setError('Detection cancelled.')
       } else {
-        setError(err.message || 'Unable to analyze the image.')
+        setError(
+          err?.message || 'Unable to analyze the image.'
+        )
       }
     } finally {
       if (abortControllerRef.current === controller) {
         abortControllerRef.current = null
       }
+
       setIsLoading(false)
     }
   }
 
-  // Open results with clearly labelled sample data
+  // Existing sample diagnosis mode
   function handleDemo(image) {
     if (!image || isLoading) return
 
@@ -210,14 +313,12 @@ function App() {
 
   return (
     <div className="flex min-h-screen flex-col bg-paper text-ink">
-
       <Navbar
         page={page === 'results' ? 'detection' : page}
         setPage={navigateTo}
       />
 
       <div className="flex-1">
-
         {page === 'home' && (
           <Home setPage={navigateTo} />
         )}
@@ -251,7 +352,6 @@ function App() {
         {page === 'diseases' && (
           <DiseaseInfo />
         )}
-
       </div>
 
       <footer className="mt-16 border-t border-rule bg-paper-alt/60 px-6 py-8">
@@ -260,16 +360,17 @@ function App() {
             <p className="font-serif text-lg font-semibold text-ink">
               AgriShield
             </p>
+
             <p className="mt-0.5 text-sm text-ink-muted">
               Crop Health and Pest Expert System
             </p>
           </div>
+
           <p className="font-mono text-xs uppercase tracking-wider text-ink-faint">
             AI-Powered Crop Disease Detection
           </p>
         </div>
       </footer>
-
     </div>
   )
 }

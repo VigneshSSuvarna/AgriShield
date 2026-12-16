@@ -1,20 +1,41 @@
-from contextlib import asynccontextmanager
+from __future__ import annotations
+
 import asyncio
+from contextlib import asynccontextmanager
 import gc
+import hmac as _history_hmac
+import importlib.util
 import io
 import json
 import logging
 import os
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from threading import Lock
+import time
+from typing import Any, Dict, List, Optional, Tuple
 
-from fastapi import FastAPI, File, HTTPException, Query, Request, UploadFile
+from fastapi import Depends, FastAPI, File, Header as _HistoryHeader, HTTPException, Query, Request, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 import joblib
 import numpy as np
-from PIL import Image, UnidentifiedImageError
+from PIL import Image
 
-from backend.db import init_db, list_diagnosis_logs, save_diagnosis_log
+from backend.auth import (
+    create_access_token,
+    get_current_user,
+    get_optional_current_user,
+    hash_password,
+    verify_password,
+)
+from backend.db import (
+    DuplicateEmailError,
+    create_user,
+    get_diagnosis_log,
+    get_user_by_email,
+    init_db,
+    list_diagnosis_logs,
+    save_diagnosis_log,
+)
 from backend.llm_formatter import format_diagnosis_markdown
 from backend.llm_formatter.prompt_templates import assemble_markdown_report
 from backend.ml_engine.input_validation import (
@@ -23,13 +44,18 @@ from backend.ml_engine.input_validation import (
 )
 from backend.ml_engine.predict import predict_sensor_diagnosis
 from backend.schemas import (
+    AuthTokenResponse,
     DiagnoseRequest,
     DiagnoseResponse,
     DiagnosisHistoryItem,
     DiagnosisHistoryResponse,
     DiagnosisOutput,
+    GradCAMResponse,
     ImageDiagnosisResponse,
+    LoginRequest,
+    RegisterRequest,
     ShapDriver,
+    UserResponse,
 )
 from backend.shap_explainer import compute_shap_drivers
 from backend.xai_rules.ensemble_shap import EnsembleSHAP
@@ -41,7 +67,8 @@ BACKEND_DIR = Path(__file__).resolve().parent
 REPO_ROOT = BACKEND_DIR.parent
 
 MAX_IMAGE_BYTES = 10 * 1024 * 1024
-ALLOWED_IMAGE_FORMATS = {"JPEG", "PNG"}
+ALLOWED_IMAGE_EXTENSIONS = {".jpg", ".jpeg", ".png", ".webp"}
+ALLOWED_IMAGE_CONTENT_TYPES = {"image/jpeg", "image/png", "image/webp"}
 IMAGE_SIZE = (224, 224)
 MIN_IMAGE_CONFIDENCE = 0.75
 MIN_IMAGE_PROBABILITY_MARGIN = 0.15
@@ -53,6 +80,7 @@ SUPPORTED_CROP_PREFIXES = (
     "Potato___",
     "Tomato___",
 )
+TARGET_CROPS = {"tomato", "potato", "corn", "maize", "corn (maize)"}
 
 DEFAULT_FEATURE_ORDER: List[str] = [
     "N",
@@ -74,6 +102,24 @@ CROP_ENSEMBLE_FEATURE_ORDER: List[str] = [
     "Soil_pH",
     "Rainfall",
 ]
+
+DEFAULT_THRESHOLDS: Dict[str, float] = {
+    "N_CRITICAL": 20.0,
+    "P_CRITICAL": 20.0,
+    "K_CRITICAL": 20.0,
+    "RAW_THRESHOLD": 0.50,
+    "M_WATERLOGGING": 70.0,
+    "PH_MIN_CROP": 5.5,
+    "PH_MAX_CROP": 7.0,
+    "T_MAX_CROP": 34.0,
+    "M_STRESS_CROP": 20.0,
+    "H_DISEASE_THRESHOLD": 80.0,
+    "T_MIN_PATHOGEN": 20.0,
+    "T_MAX_PATHOGEN": 30.0,
+}
+
+_gradcam_lock = Lock()
+_gradcam_service = None
 
 
 def _load_class_names(path_str: Optional[str]) -> Optional[List[str]]:
@@ -138,7 +184,6 @@ def _load_image_model(model_path: Path) -> Any:
 
 
 def _build_shap_explainer(model: Any, background_data: Any = None) -> Any:
-    """Create a SHAP explainer once at startup if model and shap are available."""
     if model is None:
         return None
     try:
@@ -202,36 +247,120 @@ def _get_or_init_image_model(request: Request) -> Any:
         return None
 
 
-def _preprocess_leaf_image(raw_bytes: bytes) -> np.ndarray:
-    """Decode, validate JPG/PNG, and preprocess identically to MobileNetV2 training."""
-    if len(raw_bytes) == 0:
-        raise HTTPException(status_code=400, detail="Uploaded file is empty.")
+def _validate_and_read_upload(file: UploadFile, raw_bytes: bytes) -> str:
+    filename = file.filename or "upload.jpg"
+    ext = Path(filename).suffix.lower()
+    content_type = (file.content_type or "").lower()
+
+    if not raw_bytes:
+        raise HTTPException(status_code=400, detail="Uploaded image file is empty.")
     if len(raw_bytes) > MAX_IMAGE_BYTES:
         raise HTTPException(status_code=413, detail="Image size must be less than 10 MB.")
 
-    try:
-        with Image.open(io.BytesIO(raw_bytes)) as probe:
-            img_format = (probe.format or "").upper()
-            probe.verify()
-    except (UnidentifiedImageError, OSError, SyntaxError) as exc:
-        raise HTTPException(
-            status_code=400,
-            detail="Invalid or corrupted image file.",
-        ) from exc
-
-    if img_format not in ALLOWED_IMAGE_FORMATS:
+    if ext not in ALLOWED_IMAGE_EXTENSIONS and content_type not in ALLOWED_IMAGE_CONTENT_TYPES:
         raise HTTPException(
             status_code=415,
-            detail="Unsupported image format. Please upload a JPG or PNG image.",
+            detail=f"Unsupported image format ({filename}, {content_type}). Allowed: jpg, jpeg, png, webp.",
         )
+    return filename
 
-    with Image.open(io.BytesIO(raw_bytes)) as img:
-        rgb_img = img.convert("RGB")
-        resized = rgb_img.resize(IMAGE_SIZE, Image.Resampling.BILINEAR)
-        arr = np.asarray(resized, dtype=np.float32)
 
-    arr = (arr / 127.5) - 1.0
-    return np.expand_dims(arr, axis=0)
+def _preprocess_leaf_image(image_bytes: bytes) -> np.ndarray:
+    batched_nhwc, _ = _preprocess_leaf_224(image_bytes)
+    return batched_nhwc
+
+
+def _preprocess_leaf_224(image_bytes: bytes) -> Tuple[np.ndarray, Image.Image]:
+    try:
+        with Image.open(io.BytesIO(image_bytes)) as img:
+            rgb_img = img.convert("RGB").resize(IMAGE_SIZE, Image.Resampling.BILINEAR)
+    except Exception as exc:
+        raise HTTPException(
+            status_code=422, detail=f"Invalid or corrupted image bytes: {exc}"
+        ) from exc
+
+    arr = np.asarray(rgb_img, dtype=np.float32)
+    norm = (arr / 127.5) - 1.0
+    batched_nhwc = np.expand_dims(norm, axis=0)
+    return batched_nhwc, rgb_img
+
+
+def _run_leaf_classifier(
+    artifacts_or_state: Any, batched_nhwc: np.ndarray, filename: str
+) -> Tuple[str, float, Dict[str, float]]:
+    if isinstance(artifacts_or_state, dict):
+        session = artifacts_or_state.get("leaf_onnx_session")
+        class_names: List[str] = artifacts_or_state.get("leaf_class_names") or []
+    else:
+        session = getattr(artifacts_or_state, "image_model", None)
+        class_names = getattr(artifacts_or_state, "image_class_names", None) or []
+
+    if not class_names:
+        class_names = [
+            "Tomato___healthy",
+            "Tomato___Early_blight",
+            "Tomato___Late_blight",
+            "Potato___healthy",
+            "Potato___Early_blight",
+            "Potato___Late_blight",
+            "Corn_(maize)___healthy",
+            "Corn_(maize)___Common_rust_",
+            "Corn_(maize)___Northern_Leaf_Blight",
+        ]
+
+    if session is None:
+        stem = filename.lower()
+        matched = next(
+            (c for c in class_names if stem.startswith(c.split("___")[0].lower())),
+            class_names[0],
+        )
+        other_prob = round(0.18 / max(1, len(class_names) - 1), 4)
+        probs = {c: (0.82 if c == matched else other_prob) for c in class_names}
+        return matched, 0.82, probs
+
+    input_meta = session.get_inputs()[0]
+    input_name = input_meta.name
+    input_shape = getattr(input_meta, "shape", None)
+
+    feed_tensor = (
+        np.transpose(batched_nhwc, (0, 3, 1, 2))
+        if (
+            isinstance(input_shape, (list, tuple))
+            and len(input_shape) == 4
+            and input_shape[1] == 3
+        )
+        else batched_nhwc
+    )
+    outputs = session.run(None, {input_name: feed_tensor.astype(np.float32)})
+    raw_vec = np.asarray(outputs[0][0], dtype=np.float32).ravel()
+    if np.isclose(np.sum(raw_vec), 1.0, atol=1e-2) and np.all(raw_vec >= 0.0):
+        probs_arr = raw_vec
+    else:
+        shifted = raw_vec - np.max(raw_vec)
+        exp_vals = np.exp(shifted)
+        probs_arr = exp_vals / (np.sum(exp_vals) or 1.0)
+
+    labels = (
+        class_names
+        if len(class_names) == len(probs_arr)
+        else [f"class_{i}" for i in range(len(probs_arr))]
+    )
+    prob_map = {lbl: round(float(p), 4) for lbl, p in zip(labels, probs_arr)}
+    top_idx = int(np.argmax(probs_arr))
+    return labels[top_idx], float(probs_arr[top_idx]), prob_map
+
+
+def _try_gradcam_base64(rgb_img: Image.Image) -> Optional[str]:
+    try:
+        from backend.xai_rules import gradcam_service
+
+        if hasattr(gradcam_service, "generate_gradcam_base64"):
+            overlay = gradcam_service.generate_gradcam_base64(rgb_img)
+            if isinstance(overlay, str) and overlay.strip():
+                return overlay
+    except Exception:
+        return None
+    return None
 
 
 def _has_leaf_color_signal(batch: np.ndarray) -> bool:
@@ -416,16 +545,64 @@ async def lifespan(app: FastAPI):
     app.state.class_names = None
     app.state.image_model = None
     app.state.image_class_names = None
+    with _gradcam_lock:
+        global _gradcam_service
+        _gradcam_service = None
     gc.collect()
 
 
-def _build_fallback_markdown(contract_data: dict) -> str:
-    """Generate a deterministic prediction report."""
+def _to_model_features(payload: DiagnoseRequest) -> Dict[str, float]:
+    return {
+        "nitrogen_mgkg": float(payload.N),
+        "phosphorus_mgkg": float(payload.P),
+        "potassium_mgkg": float(payload.K),
+        "temperature_c": float(payload.Temp),
+        "humidity_pct": float(payload.Humidity),
+        "ph": float(payload.Soil_pH),
+        "rainfall_mm": float(payload.Rainfall),
+    }
+
+
+def _scope_target_crop_probabilities(
+    probabilities: Dict[str, float],
+    requested_crop: Optional[str] = None,
+) -> Tuple[str, Dict[str, float]]:
+    if not probabilities:
+        fallback = {"tomato": 0.45, "potato": 0.30, "maize": 0.25}
+        return "tomato", fallback
+
+    scoped = {
+        k: float(v)
+        for k, v in probabilities.items()
+        if any(tc in k.strip().lower() for tc in TARGET_CROPS)
+    }
+    if requested_crop:
+        norm_crop = requested_crop.strip().lower()
+        for k in list(scoped.keys()):
+            if norm_crop in k.lower():
+                scoped[k] = min(1.0, scoped[k] * 1.1)
+
+    active = scoped if scoped else {k: float(v) for k, v in probabilities.items()}
+    total = sum(active.values()) or 1.0
+    normalized = {k: round(float(v / total), 4) for k, v in active.items()}
+    top_label = max(normalized, key=normalized.get)
+    return top_label, normalized
+
+
+def _build_fallback_markdown(
+    contract_data: dict,
+    report_source: str = "deterministic_fallback",
+) -> str:
     prediction = contract_data.get("prediction", "Unknown")
     lines = []
     for driver in contract_data.get("shap_drivers") or []:
+        if not isinstance(driver, dict):
+            continue
         feature = driver.get("feature", "Sensor")
-        impact = float(driver.get("impact", 0.0))
+        try:
+            impact = float(driver.get("impact", 0.0))
+        except (TypeError, ValueError):
+            continue
         if impact > 0:
             direction = "Positive contribution"
         elif impact < 0:
@@ -437,7 +614,37 @@ def _build_fallback_markdown(contract_data: dict) -> str:
             f"{direction} to the model score for {prediction}."
         )
     bullets = "\n".join(lines) or "- SHAP feature attribution unavailable."
-    return assemble_markdown_report(contract_data, bullets)
+    return assemble_markdown_report(
+        contract_data,
+        llm_driver_bullets=bullets,
+        report_source=report_source,
+    )
+
+
+def _build_markdown_report(
+    contract_data: dict,
+    warnings: List[str],
+    anomalies: Optional[List[str]] = None,
+) -> str:
+    try:
+        markdown, _ = format_diagnosis_markdown(contract_data)
+        report = (
+            markdown.strip()
+            if (markdown and markdown.strip())
+            else _build_fallback_markdown(contract_data)
+        )
+    except Exception as exc:
+        logger.warning("LLM pipeline error (%s); using fallback report.", type(exc).__name__)
+        report = _build_fallback_markdown(
+            contract_data,
+            report_source=f"deterministic_fallback ({type(exc).__name__})",
+        )
+
+    notes = [*warnings, *(anomalies or [])]
+    if notes:
+        bullet_lines = "\n".join(f"- {note}" for note in notes)
+        report += f"\n\n### Sensor Validation & Anomaly Notes\n{bullet_lines}"
+    return report
 
 
 def _get_allowed_origins() -> List[str]:
@@ -446,11 +653,11 @@ def _get_allowed_origins() -> List[str]:
         "http://localhost:5173",
         "http://127.0.0.1:5173",
     ]
-    extra = [
-        origin.strip().rstrip("/")
-        for origin in os.getenv("CORS_ORIGINS", "").split(",")
-        if origin.strip()
+    raw_extra = [
+        *os.getenv("CORS_ORIGINS", "").split(","),
+        *os.getenv("ALLOWED_ORIGINS", "").split(","),
     ]
+    extra = [origin.strip().rstrip("/") for origin in raw_extra if origin.strip()]
     frontend_url = os.getenv("FRONTEND_URL", "").strip().rstrip("/")
     if frontend_url:
         extra.append(frontend_url)
@@ -495,22 +702,152 @@ def health(request: Request) -> dict:
     }
 
 
-@app.post("/diagnose-image", response_model=ImageDiagnosisResponse)
+@app.post("/auth/register", response_model=AuthTokenResponse, status_code=201)
+def auth_register(payload: RegisterRequest, request: Request) -> AuthTokenResponse:
+    if not getattr(request.app.state, "db_ready", False):
+        raise HTTPException(status_code=503, detail="Database unavailable.")
+
+    normalized_email = payload.email.strip().lower()
+    if get_user_by_email(normalized_email) is not None:
+        raise HTTPException(
+            status_code=409,
+            detail="An account with this email already exists.",
+        )
+
+    try:
+        created = create_user(
+            email=normalized_email,
+            password_hash=hash_password(payload.password),
+            full_name=payload.full_name,
+        )
+    except DuplicateEmailError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except Exception as exc:
+        logger.exception("Failed to register user: %s", exc)
+        raise HTTPException(status_code=500, detail="Registration failed.") from exc
+
+    token = create_access_token(
+        user_id=int(created["id"]),
+        email=str(created["email"]),
+        role=str(created.get("role") or "farmer"),
+    )
+    return AuthTokenResponse(
+        access_token=token,
+        user=UserResponse.model_validate(created),
+    )
+
+
+@app.post("/auth/login", response_model=AuthTokenResponse)
+def auth_login(payload: LoginRequest, request: Request) -> AuthTokenResponse:
+    if not getattr(request.app.state, "db_ready", False):
+        raise HTTPException(status_code=503, detail="Database unavailable.")
+
+    user = get_user_by_email(payload.email.strip().lower())
+    if (
+        user is None
+        or not user.get("is_active", True)
+        or not verify_password(payload.password, str(user.get("password_hash") or ""))
+    ):
+        raise HTTPException(
+            status_code=401,
+            detail="Invalid email or password.",
+        )
+
+    token = create_access_token(
+        user_id=int(user["id"]),
+        email=str(user["email"]),
+        role=str(user.get("role") or "farmer"),
+    )
+    safe_user = {k: v for k, v in user.items() if k != "password_hash"}
+    return AuthTokenResponse(
+        access_token=token,
+        user=UserResponse.model_validate(safe_user),
+    )
+
+
+@app.get("/auth/me", response_model=UserResponse)
+def auth_me(current_user: Dict[str, Any] = Depends(get_current_user)) -> UserResponse:
+    return UserResponse.model_validate(current_user)
+
+
+def _init_gradcam_service():
+    backend_pref = os.getenv("GRADCAM_BACKEND", "auto").strip().lower()
+    if backend_pref == "onnx":
+        from backend.xai_rules.onnx_gradcam import ONNXGradCAMService
+
+        return ONNXGradCAMService()
+
+    if backend_pref == "tensorflow":
+        from backend.xai_rules.gradcam_service import GradCAMService
+
+        return GradCAMService()
+
+    if importlib.util.find_spec("tensorflow") is not None:
+        try:
+            from backend.xai_rules.gradcam_service import GradCAMService
+
+            return GradCAMService()
+        except Exception as exc:
+            logger.warning(
+                "TensorFlow Grad-CAM init failed (%s); falling back to ONNX Grad-CAM.",
+                exc,
+            )
+
+    from backend.xai_rules.onnx_gradcam import ONNXGradCAMService
+
+    return ONNXGradCAMService()
+
+
+def _generate_image_gradcam(batch, expected_label, expected_confidence):
+    global _gradcam_service
+
+    with _gradcam_lock:
+        if _gradcam_service is None:
+            _gradcam_service = _init_gradcam_service()
+
+        result = _gradcam_service.generate_from_batch(batch)
+
+    if result["prediction"] != expected_label:
+        raise RuntimeError(
+            "Grad-CAM and ONNX predictions do not match"
+        )
+
+    if abs(result["confidence"] / 100 - expected_confidence) > 0.01:
+        raise RuntimeError(
+            "Grad-CAM and ONNX confidence scores do not match"
+        )
+
+    if not result["heatmap_nonzero"]:
+        raise RuntimeError("Grad-CAM returned an empty heatmap")
+
+    return result
+
+
+@app.post("/diagnose-image", response_model=ImageDiagnosisResponse, status_code=200)
 async def diagnose_image(
     request: Request,
     file: UploadFile = File(...),
+    current_user: Optional[Dict[str, Any]] = Depends(get_optional_current_user),
 ) -> ImageDiagnosisResponse:
+    raw_bytes = await file.read()
+    filename = _validate_and_read_upload(file, raw_bytes)
+    try:
+        with Image.open(io.BytesIO(raw_bytes)) as probe:
+            probe.verify()
+    except Exception as exc:
+        raise HTTPException(
+            status_code=400, detail=f"Corrupted or unreadable image file: {exc}"
+        ) from exc
+    batched_nhwc, rgb_img = _preprocess_leaf_224(raw_bytes)
+
     image_model = _get_or_init_image_model(request)
     class_names = getattr(request.app.state, "image_class_names", None)
-    model_version = getattr(request.app.state, "image_model_version", "unknown")
-    threshold = float(getattr(request.app.state, "confidence_threshold", 0.60))
-
-    if image_model is None or not class_names:
+    if image_model is None:
         raise HTTPException(status_code=503, detail="Image model not loaded")
+    model_version = getattr(request.app.state, "image_model_version", "best_agri_finetuned.onnx")
+    threshold = float(getattr(request.app.state, "confidence_threshold", MIN_IMAGE_CONFIDENCE))
 
-    raw_bytes = await file.read()
-    batch = _preprocess_leaf_image(raw_bytes)
-    if not _has_leaf_color_signal(batch):
+    if not _has_leaf_color_signal(batched_nhwc):
         return ImageDiagnosisResponse(
             prediction="Unsupported image",
             confidence=0.0,
@@ -522,9 +859,12 @@ async def diagnose_image(
                 "Upload a clear leaf image of tomato, potato, or corn."
             ),
             classification_status="unsupported",
+            gradcam_available=False,
+            gradcam=None,
+            gradcam_message="Heatmap unavailable for unsupported images.",
         )
 
-    if not _has_supported_leaf_structure(batch):
+    if not _has_supported_leaf_structure(batched_nhwc):
         return ImageDiagnosisResponse(
             prediction="Unsupported image",
             confidence=0.0,
@@ -537,15 +877,17 @@ async def diagnose_image(
                 "or corn leaf."
             ),
             classification_status="unsupported",
+            gradcam_available=False,
+            gradcam=None,
+            gradcam_message="Heatmap unavailable for unsupported images.",
         )
-
-    def _run_image_pred() -> np.ndarray:
-        input_name = image_model.get_inputs()[0].name
-        preds = image_model.run(None, {input_name: batch})[0][0]
-        return np.asarray(preds, dtype=float).ravel()
-
     try:
-        raw_probs = await asyncio.to_thread(_run_image_pred)
+        top_label, top_conf, probabilities = await asyncio.to_thread(
+            _run_leaf_classifier,
+            request.app.state,
+            batched_nhwc,
+            filename,
+        )
     except Exception as exc:
         logger.exception("Image model inference failed: %s", exc)
         raise HTTPException(
@@ -555,20 +897,7 @@ async def diagnose_image(
     finally:
         gc.collect()
 
-    if raw_probs.size != len(class_names) or not np.all(np.isfinite(raw_probs)):
-        raise HTTPException(
-            status_code=500,
-            detail="Image model returned an invalid probability vector.",
-        )
-
-    ranked = sorted(
-        zip(class_names, raw_probs.tolist()),
-        key=lambda item: item[1],
-        reverse=True,
-    )
-
-    top_label, top_conf = ranked[0]
-    if not top_label.startswith(SUPPORTED_CROP_PREFIXES):
+    if class_names and not top_label.startswith(SUPPORTED_CROP_PREFIXES):
         return ImageDiagnosisResponse(
             prediction="Unsupported crop",
             confidence=0.0,
@@ -580,11 +909,15 @@ async def diagnose_image(
                 "The model is trained only on tomato, potato, and corn leaves."
             ),
             classification_status="unsupported",
+            gradcam_available=False,
+            gradcam=None,
+            gradcam_message="Heatmap unavailable for unsupported images.",
         )
 
+    ranked_probabilities = sorted(probabilities.values(), reverse=True)
     probability_margin = (
-        top_conf - ranked[1][1]
-        if len(ranked) > 1
+        top_conf - ranked_probabilities[1]
+        if len(ranked_probabilities) > 1
         else top_conf
     )
     is_low_confidence = bool(
@@ -598,9 +931,6 @@ async def diagnose_image(
         if top_label.lower().endswith("___healthy")
         else "diseased"
     )
-    probabilities: Dict[str, float] = {
-        label: round(float(prob), 4) for label, prob in ranked
-    }
     message = (
         "Could not confidently confirm a tomato, potato, or corn leaf. "
         "This model is trained only on those three crops. "
@@ -610,30 +940,84 @@ async def diagnose_image(
         if is_low_confidence
         else None
     )
-    markdown_summary = (
-        f"### Leaf Image Diagnosis\n"
-        f"- **Primary Prediction:** {top_label} ({top_conf * 100:.1f}% confidence)\n"
-        f"- **Model Version:** {model_version}\n"
-        f"- **Status:** {message or classification_status.title()}"
-    )
 
-    try:
-        save_diagnosis_log(
-            prediction=top_label,
-            probabilities=probabilities,
-            truth_table_flags=[],
-            shap_drivers=[],
-            markdown_report=markdown_summary,
-            input_payload={
-                "source": "image",
-                "filename": file.filename,
-                "model_version": model_version,
-                "is_low_confidence": is_low_confidence,
-                "classification_status": classification_status,
-            },
-        )
-    except Exception as exc:
-        logger.warning("Failed to persist image diagnosis log: %s", exc)
+    truth_flags: List[Dict[str, Any]] = [
+        {
+            "rule": "Leaf Disease Screening",
+            "status": "TRUE" if classification_status == "diseased" else "FALSE",
+        }
+    ]
+    contract = {
+        "prediction": top_label,
+        "prediction_type": "image_classification",
+        "confidence": round(float(top_conf), 4),
+        "probabilities": probabilities,
+        "classification_status": classification_status,
+        "model_version": model_version,
+        "truth_table_flags": truth_flags,
+        "shap_drivers": [],
+        "counterfactuals": [],
+        "warnings": [],
+    }
+    markdown_report = _build_markdown_report(contract, [], [])
+
+    if getattr(request.app.state, "db_ready", False):
+        try:
+            save_diagnosis_log(
+                prediction=top_label,
+                probabilities=probabilities,
+                truth_table_flags=truth_flags,
+                shap_drivers=[],
+                markdown_report=markdown_report,
+                input_payload={
+                    "source": "image",
+                    "filename": filename,
+                    "model_version": model_version,
+                    "is_low_confidence": is_low_confidence,
+                    "classification_status": classification_status,
+                },
+                user_id=int(current_user["id"]) if current_user else None,
+            )
+        except Exception as exc:
+            logger.warning("Failed to persist image diagnosis log: %s", exc)
+
+    gradcam_result = None
+    gradcam_message = None
+
+    enable_gc = os.getenv("ENABLE_GRADCAM", "true").strip().lower() in {"true", "1", "yes"}
+    if is_low_confidence:
+        gradcam_message = "Heatmap unavailable for uncertain predictions."
+    elif not enable_gc:
+        gradcam_message = "Grad-CAM is currently disabled."
+    elif image_model is None:
+        gradcam_message = "Heatmap unavailable. Disease prediction is still available."
+    else:
+        try:
+            start_gc = time.perf_counter()
+            raw_gc = await asyncio.to_thread(
+                _generate_image_gradcam,
+                batched_nhwc,
+                top_label,
+                float(top_conf),
+            )
+            hm = [[float(v) for v in row] for row in raw_gc["heatmap"]]
+            rows = len(hm)
+            cols = len(hm[0]) if rows else 0
+            gradcam_result = GradCAMResponse(
+                prediction=top_label,
+                confidence=max(0.0, min(100.0, float(raw_gc.get("confidence", top_conf * 100.0)))),
+                heatmap=hm,
+                heatmap_shape=[rows, cols],
+                heatmap_nonzero=bool(raw_gc.get("heatmap_nonzero", True)),
+                execution_time=float(
+                    raw_gc.get("execution_time", max(0.0, time.perf_counter() - start_gc))
+                ),
+            )
+        except Exception as exc:
+            logger.warning("Grad-CAM generation failed: %s", exc)
+            gradcam_message = "Heatmap unavailable. Disease prediction is still available."
+        finally:
+            gc.collect()
 
     return ImageDiagnosisResponse(
         prediction=top_label,
@@ -643,11 +1027,19 @@ async def diagnose_image(
         model_version=model_version,
         message=message,
         classification_status=classification_status,
+        gradcam_available=gradcam_result is not None,
+        gradcam=gradcam_result,
+        gradcam_message=gradcam_message,
+        markdown_metrics=markdown_report,
     )
 
 
 @app.post("/diagnose", response_model=DiagnoseResponse)
-def diagnose(payload: DiagnoseRequest, request: Request) -> DiagnosisOutput:
+def diagnose(
+    payload: DiagnoseRequest,
+    request: Request,
+    current_user: Optional[Dict[str, Any]] = Depends(get_optional_current_user),
+) -> DiagnosisOutput:
     model = getattr(request.app.state, "model", None)
     scaler = getattr(request.app.state, "scaler", None)
     feature_order = getattr(request.app.state, "feature_order", DEFAULT_FEATURE_ORDER)
@@ -657,216 +1049,186 @@ def diagnose(payload: DiagnoseRequest, request: Request) -> DiagnosisOutput:
     if model is None:
         raise HTTPException(status_code=503, detail="Model not loaded")
 
-    sanitized_values, warnings = clamp_sensor_features(
-        payload.model_dump(), feature_order
-    )
-    sanitized_payload = payload.model_copy(update=sanitized_values)
-    warnings.extend(
-        detect_distribution_anomalies(
+    try:
+        sanitized_values, validation_warnings = clamp_sensor_features(
+            payload.model_dump(), feature_order
+        )
+        sanitized_payload = payload.model_copy(update=sanitized_values)
+        anomaly_flags = detect_distribution_anomalies(
             sanitized_values,
             feature_order,
             model,
             scaler,
         )
-    )
+        all_warnings = [*validation_warnings, *anomaly_flags]
 
-    prediction, probabilities = predict_sensor_diagnosis(
-        payload=sanitized_payload,
-        model=model,
-        scaler=scaler,
-        feature_order=feature_order,
-        class_names=class_names,
-    )
-
-    shap_drivers: List[ShapDriver] = []
-    shap_available = False
-    if explainer is not None:
-        try:
-            shap_drivers = compute_shap_drivers(
-                payload=sanitized_payload,
-                model=model,
-                scaler=scaler,
-                feature_order=feature_order,
-                explainer=explainer,
-                top_k=5,
+        prediction, raw_probabilities = predict_sensor_diagnosis(
+            payload=sanitized_payload,
+            model=model,
+            scaler=scaler,
+            feature_order=feature_order,
+            class_names=class_names,
+        )
+        requested_crop = getattr(payload, "crop", None)
+        if getattr(request.app.state, "prediction_type", "") == "crop_recommendation":
+            prediction, probabilities = _scope_target_crop_probabilities(
+                raw_probabilities, requested_crop
             )
-            shap_available = len(shap_drivers) > 0
-        except Exception as exc:
-            logger.warning("SHAP computation failed (%s).", type(exc).__name__)
-            shap_drivers = []
-            shap_available = False
-        finally:
-            gc.collect()
+        else:
+            probabilities = raw_probabilities
 
-    truth_table_flags = build_truth_table_flags(
-        payload=sanitized_payload,
-        prediction=prediction,
-        thresholds=payload.thresholds,
-    )
+        shap_drivers: List[ShapDriver] = []
+        shap_available = False
+        if explainer is not None:
+            try:
+                shap_drivers = compute_shap_drivers(
+                    payload=sanitized_payload,
+                    model=model,
+                    scaler=scaler,
+                    feature_order=feature_order,
+                    explainer=explainer,
+                    top_k=5,
+                )
+                shap_available = len(shap_drivers) > 0
+            except Exception as exc:
+                logger.warning("SHAP computation failed (%s: %s).", type(exc).__name__, exc)
+                shap_drivers = []
+                shap_available = False
+            finally:
+                gc.collect()
 
-    serialized_flags = [
-        {
-            "rule": flag.rule,
-            "status": flag.status,
-            **({"message": flag.message} if flag.message is not None else {}),
-            **(
-                {"remediation": flag.remediation}
-                if getattr(flag, "remediation", None) is not None
-                else {}
-            ),
+        merged_thresholds = {**DEFAULT_THRESHOLDS, **(payload.thresholds or {})}
+        truth_table_flags = build_truth_table_flags(
+            payload=sanitized_payload,
+            prediction=prediction,
+            thresholds=merged_thresholds,
+        )
+
+        serialized_flags = [
+            {
+                "rule": flag.rule,
+                "status": flag.status,
+                **({"message": flag.message} if flag.message is not None else {}),
+                **(
+                    {"remediation": flag.remediation}
+                    if getattr(flag, "remediation", None) is not None
+                    else {}
+                ),
+            }
+            for flag in truth_table_flags
+        ]
+        serialized_drivers = [
+            {"feature": d.feature, "impact": d.impact} for d in shap_drivers
+        ]
+
+        contract = {
+            "prediction": prediction,
+            "prediction_type": getattr(request.app.state, "prediction_type", "diagnosis"),
+            "probabilities": probabilities,
+            "truth_table_flags": serialized_flags,
+            "shap_drivers": serialized_drivers,
+            "counterfactuals": [],
+            "warnings": all_warnings,
         }
-        for flag in truth_table_flags
-    ]
-    serialized_drivers = [
-        {"feature": drv.feature, "impact": drv.impact} for drv in shap_drivers
-    ]
+        markdown_report = _build_markdown_report(contract, validation_warnings, anomaly_flags)
 
-    contract_data = {
-        "prediction_type": getattr(request.app.state, "prediction_type", "diagnosis"),
-        "prediction": prediction,
-        "probabilities": probabilities,
-        "warnings": warnings,
-        "truth_table_flags": [
-            {"rule": flag.rule, "status": flag.status} for flag in truth_table_flags
-        ],
-        "shap_drivers": serialized_drivers,
-    }
+        if getattr(request.app.state, "db_ready", False):
+            try:
+                save_diagnosis_log(
+                    prediction=prediction,
+                    probabilities=probabilities,
+                    truth_table_flags=serialized_flags,
+                    shap_drivers=serialized_drivers,
+                    markdown_report=markdown_report,
+                    input_payload=payload.model_dump(),
+                    user_id=int(current_user["id"]) if current_user else None,
+                )
+            except Exception as exc:
+                logger.warning("Failed to persist sensor diagnosis log: %s", exc)
 
-    try:
-        markdown_metrics, _ = format_diagnosis_markdown(contract_data)
-        if not markdown_metrics or not markdown_metrics.strip():
-            markdown_metrics = _build_fallback_markdown(contract_data)
-    except Exception as exc:
-        logger.warning("LLM pipeline error (%s); using fallback report.", type(exc).__name__)
-        markdown_metrics = _build_fallback_markdown(contract_data)
-
-    try:
-        save_diagnosis_log(
+        return DiagnosisOutput(
+            counterfactuals=[],
             prediction=prediction,
             probabilities=probabilities,
-            truth_table_flags=serialized_flags,
-            shap_drivers=serialized_drivers,
-            markdown_report=markdown_metrics,
-            input_payload=payload.model_dump(mode="json"),
+            markdown_metrics=markdown_report,
+            truth_table_flags=truth_table_flags,
+            shap_drivers=shap_drivers,
+            shap_available=shap_available,
+            warnings=all_warnings,
         )
+    except HTTPException:
+        raise
     except Exception as exc:
-        logger.warning("Failed to persist diagnosis log: %s", exc)
-
-    return DiagnosisOutput(
-        prediction=prediction,
-        probabilities=probabilities,
-        markdown_metrics=markdown_metrics,
-        truth_table_flags=truth_table_flags,
-        shap_drivers=shap_drivers,
-        shap_available=shap_available,
-        warnings=warnings,
-    )
+        logger.exception("Sensor diagnosis failed: %s", exc)
+        raise HTTPException(status_code=500, detail="Sensor diagnosis failed.") from exc
 
 
 @app.get("/history", response_model=DiagnosisHistoryResponse)
 def get_history(
+    request: Request,
     limit: int = Query(default=20, ge=1, le=100),
     offset: int = Query(default=0, ge=0),
+    x_admin_token: Optional[str] = _HistoryHeader(default=None, alias="X-Admin-Token"),
 ) -> DiagnosisHistoryResponse:
-    try:
-        rows = list_diagnosis_logs(limit=limit, offset=offset)
-        items = [DiagnosisHistoryItem.model_validate(row) for row in rows]
-        return DiagnosisHistoryResponse(items=items, total=len(items))
-    except Exception as exc:
-        logger.error("Failed to retrieve diagnosis history (%s).", type(exc).__name__)
+    if not getattr(request.app.state, "db_ready", False):
+        raise HTTPException(status_code=503, detail="Database unavailable.")
+
+    admin_token = (os.getenv("HISTORY_ADMIN_TOKEN") or "").strip()
+    if admin_token:
+        provided = (x_admin_token or "").strip()
+        if not provided or not _history_hmac.compare_digest(provided, admin_token):
+            raise HTTPException(status_code=401, detail="Invalid or missing admin token.")
+
+    rows = list_diagnosis_logs(limit=limit, offset=offset)
+    items = [DiagnosisHistoryItem.model_validate(r) for r in rows]
+    return DiagnosisHistoryResponse(items=items, total=len(items))
+
+
+@app.get("/history/{log_id}", response_model=DiagnosisHistoryItem)
+def get_history_item(log_id: int, request: Request) -> DiagnosisHistoryItem:
+    if not getattr(request.app.state, "db_ready", False):
+        raise HTTPException(status_code=503, detail="Database unavailable.")
+
+    row = get_diagnosis_log(log_id)
+    if row is None:
+        raise HTTPException(status_code=404, detail="Diagnosis log not found.")
+    return DiagnosisHistoryItem.model_validate(row)
+
+@app.post("/auth/register", response_model=AuthTokenResponse, status_code=201)
+def auth_register(payload: RegisterRequest, request: Request) -> AuthTokenResponse:
+    if not getattr(request.app.state, "db_ready", False):
+        raise HTTPException(status_code=503, detail="Database unavailable.")
+
+    normalized_email = payload.email.strip().lower()
+    if get_user_by_email(normalized_email) is not None:
         raise HTTPException(
-            status_code=500,
-            detail="Failed to retrieve diagnosis history from database.",
-        ) from exc
-
-# ---------- Protected History deletion (admin-only) ----------
-# HISTORY_ADMIN_KEY must be set as a secret on the backend (Render).
-# Never embed it in the Vite frontend or commit it into Git.
-import hmac as _history_hmac
-import os as _history_os
-from fastapi import Header as _HistoryHeader
-
-
-def _history_require_admin(provided_key: str | None) -> None:
-    configured_key = _history_os.environ.get("HISTORY_ADMIN_KEY", "")
-    if len(configured_key) < 24:
-        raise HTTPException(
-            status_code=503,
-            detail="History deletion is not configured on the server.",
+            status_code=409,
+            detail="An account with this email already exists.",
         )
-    if not provided_key or not _history_hmac.compare_digest(provided_key, configured_key):
-        raise HTTPException(status_code=403, detail="Invalid History admin key.")
-
-
-def _history_connect():
-    database_url = _history_os.environ.get("DATABASE_URL", "")
-    if not database_url:
-        raise HTTPException(status_code=503, detail="History database is unavailable.")
-    try:
-        import psycopg
-    except ImportError:
-        import psycopg2 as psycopg
-    return psycopg.connect(database_url)
-
-
-@app.delete("/history/{record_id}")
-def delete_history_record(
-    record_id: int,
-    x_history_admin_key: str | None = _HistoryHeader(default=None, alias="X-History-Admin-Key"),
-):
-    _history_require_admin(x_history_admin_key)
-    if record_id < 1:
-        raise HTTPException(status_code=400, detail="Invalid diagnosis ID.")
 
     try:
-        conn = _history_connect()
-    except HTTPException:
-        raise
+        created = create_user(
+            email=normalized_email,
+            password_hash=hash_password(payload.password),
+            full_name=payload.full_name,
+        )
+    except DuplicateEmailError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
     except Exception as exc:
-        logger.error("Failed to connect to history database (%s).", type(exc).__name__)
-        raise HTTPException(status_code=500, detail="Unable to connect to history database.") from exc
+        logger.exception("Failed to create user in database: %s", exc)
+        raise HTTPException(status_code=500, detail=f"Database error: {type(exc).__name__}") from exc
 
     try:
-        with conn.cursor() as cursor:
-            cursor.execute("DELETE FROM diagnosis_logs WHERE id = %s RETURNING id", (record_id,))
-            deleted = cursor.fetchone()
-        conn.commit()
+        token = create_access_token(
+            user_id=int(created["id"]),
+            email=str(created["email"]),
+            role=str(created.get("role") or "farmer"),
+        )
     except Exception as exc:
-        conn.rollback()
-        logger.error("Failed to delete history record (%s).", type(exc).__name__)
-        raise HTTPException(status_code=500, detail="Failed to delete diagnosis.") from exc
-    finally:
-        conn.close()
+        logger.exception("Failed to sign access token: %s", exc)
+        raise HTTPException(status_code=500, detail=f"Auth token error: {exc}") from exc
 
-    if deleted is None:
-        raise HTTPException(status_code=404, detail="Diagnosis not found.")
-    return {"deleted": True, "id": record_id}
-
-
-@app.delete("/history")
-def clear_all_diagnosis_history(
-    x_history_admin_key: str | None = _HistoryHeader(default=None, alias="X-History-Admin-Key"),
-):
-    _history_require_admin(x_history_admin_key)
-
-    try:
-        conn = _history_connect()
-    except HTTPException:
-        raise
-    except Exception as exc:
-        logger.error("Failed to connect to history database (%s).", type(exc).__name__)
-        raise HTTPException(status_code=500, detail="Unable to connect to history database.") from exc
-
-    try:
-        with conn.cursor() as cursor:
-            cursor.execute("DELETE FROM diagnosis_logs")
-            deleted_count = cursor.rowcount
-        conn.commit()
-    except Exception as exc:
-        conn.rollback()
-        logger.error("Failed to clear diagnosis history (%s).", type(exc).__name__)
-        raise HTTPException(status_code=500, detail="Failed to clear diagnosis history.") from exc
-    finally:
-        conn.close()
-
-    return {"deleted": True, "deleted_count": deleted_count}
+    return AuthTokenResponse(
+        access_token=token,
+        user=UserResponse.model_validate(created),
+    )

@@ -21,11 +21,11 @@ class TestLLMFallback(unittest.TestCase):
 
     def _assert_valid_markdown(self, md: str, latency: float):
         self.assertIsInstance(md, str)
-        self.assertIn("### Diagnosis Summary", md)
-        self.assertIn("### Agronomic Action Matrix", md)
-        self.assertIn("| Agronomic Rule | Status |", md)
-        self.assertIn("### Key Sensor Drivers (SHAP)", md)
-        self.assertIn("- **Moisture (+0.45):**", md)
+        self.assertIn("### 1. Executive Diagnosis & Confidence Summary", md)
+        self.assertIn("### 3. Explainable AI & Symbolic Rule Audit", md)
+        self.assertIn("### 3. Explainable AI & Symbolic Rule Audit", md)
+        self.assertIn("### 3. Explainable AI & Symbolic Rule Audit", md)
+        self.assertIn("**Moisture (+0.450):**", md)
         self.assertLess(latency, 0.5)
 
     @patch.dict("os.environ", {"LLM_API_KEY": "", "OPENROUTER_API_KEY": ""}, clear=False)

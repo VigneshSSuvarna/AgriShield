@@ -6,13 +6,13 @@ function MarkdownReport({
   markdown = '',
   isDemo = false,
 }) {
-  const reportContent =
-    typeof markdown === 'string' && markdown.trim()
-      ? markdown
-      : 'No diagnosis report is available.'
+  const hasReport = typeof markdown === 'string' && markdown.trim().length > 0
+  const reportContent = hasReport
+    ? markdown
+    : 'No diagnosis report is available.'
 
   return (
-    <section className="mt-8 rounded-lg border border-rule bg-card p-5 sm:p-8">
+    <section className="mt-8 rounded-lg border border-rule bg-card p-5 sm:p-8 print:mt-0 print:border-0 print:p-0">
 
       <div className="flex flex-wrap items-center justify-between gap-3 border-b border-rule pb-4">
 
@@ -45,7 +45,7 @@ function MarkdownReport({
         </div>
       )}
 
-      <ReportDownloads markdown={markdown} isDemo={isDemo} />
+      <ReportDownloads markdown={reportContent} isDemo={isDemo} />
 
       <div className="mt-6 overflow-x-auto text-ink">
 
@@ -106,6 +106,10 @@ function MarkdownReport({
               </blockquote>
             ),
 
+            hr: () => (
+              <hr className="my-6 border-rule" />
+            ),
+
             table: ({ children }) => (
               <div className="mb-5 overflow-x-auto rounded border border-rule">
                 <table className="min-w-full border-collapse text-left text-sm">
@@ -126,6 +130,12 @@ function MarkdownReport({
               </td>
             ),
 
+            pre: ({ children }) => (
+              <pre className="mb-4 overflow-x-auto rounded border border-rule bg-paper-alt p-4 font-mono text-xs text-ink">
+                {children}
+              </pre>
+            ),
+
             code: ({ children }) => (
               <code className="rounded border border-rule bg-paper-alt px-1.5 py-0.5 font-mono text-xs text-ink">
                 {children}
@@ -143,4 +153,3 @@ function MarkdownReport({
 }
 
 export default MarkdownReport
-

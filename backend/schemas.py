@@ -1,8 +1,35 @@
-from datetime import datetime
+﻿from datetime import datetime
 import math
 from typing import Any, Dict, List, Literal, Optional
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, EmailStr, Field, field_validator
+
+
+class RegisterRequest(BaseModel):
+    email: EmailStr
+    password: str = Field(..., min_length=8, max_length=128)
+    full_name: Optional[str] = Field(default=None, max_length=120)
+
+
+class LoginRequest(BaseModel):
+    email: EmailStr
+    password: str = Field(..., min_length=1, max_length=128)
+
+
+class UserResponse(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    email: str
+    full_name: Optional[str] = None
+    role: str = "farmer"
+    created_at: Optional[datetime] = None
+
+
+class AuthTokenResponse(BaseModel):
+    access_token: str
+    token_type: str = "bearer"
+    user: UserResponse
 
 
 class TruthTableFlag(BaseModel):
@@ -18,14 +45,14 @@ class ShapDriver(BaseModel):
 
 
 class SensorInput(BaseModel):
-    N: float
-    P: float
-    K: float
-    Soil_pH: float
-    Temp: float
-    Humidity: float
-    Moisture: float
-    Rainfall: float = 0.0
+    N: float = Field(..., description="Soil Nitrogen (mg/kg)")
+    P: float = Field(..., description="Soil Phosphorus (mg/kg)")
+    K: float = Field(..., description="Soil Potassium (mg/kg)")
+    Soil_pH: float = Field(..., description="Soil pH level")
+    Temp: float = Field(..., description="Temperature (°C)")
+    Humidity: float = Field(..., description="Relative humidity (%)")
+    Moisture: float = Field(..., description="Soil moisture (%)")
+    Rainfall: float = Field(default=0.0, description="Rainfall (mm)")
     water_depletion: Optional[float] = Field(None, ge=0.0, le=1.0)
     planned_actions: List[str] = Field(default_factory=list)
     n_requirement_confirmed: Optional[bool] = None
@@ -50,9 +77,11 @@ class SensorInput(BaseModel):
 
 
 DiagnoseRequest = SensorInput
+SensorDiagnosisRequest = SensorInput
 
 
 class DiagnosisOutput(BaseModel):
+    counterfactuals: List[Dict[str, Any]] = Field(default_factory=list)
     prediction: str
     probabilities: Dict[str, float]
     markdown_metrics: str
@@ -65,6 +94,15 @@ class DiagnosisOutput(BaseModel):
 DiagnoseResponse = DiagnosisOutput
 
 
+class GradCAMResponse(BaseModel):
+    prediction: str
+    confidence: float = Field(ge=0, le=100)
+    heatmap: List[List[float]]
+    heatmap_shape: List[int]
+    heatmap_nonzero: bool
+    execution_time: float = Field(ge=0)
+
+
 class ImageDiagnosisResponse(BaseModel):
     prediction: str
     confidence: float
@@ -72,13 +110,22 @@ class ImageDiagnosisResponse(BaseModel):
     is_low_confidence: bool
     model_version: str
     message: Optional[str] = None
-    classification_status: Literal["healthy", "diseased", "unsupported", "uncertain"]
+    classification_status: Literal[
+        "healthy", "diseased", "unsupported", "uncertain"
+    ]
+
+    # Optional Grad-CAM explanation
+    gradcam_available: bool = False
+    gradcam: Optional[GradCAMResponse] = None
+    gradcam_message: Optional[str] = None
+    markdown_metrics: str = ""
 
 
 class DiagnosisHistoryItem(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
     id: int
+    user_id: Optional[int] = None
     created_at: datetime
     prediction: str
     probabilities: Dict[str, Any]
