@@ -170,10 +170,8 @@ export async function registerUser({ name, email, password }) {
 
   const data = await parseApiResponse(response)
   clearLegacyDemoUsers()
-
-  const session = buildSession(data, cleanName)
-  writeJsonStorage(SESSION_KEY, session)
-  return session
+  logoutUser()
+  return data
 }
 
 export async function loginUser({ email, password }) {

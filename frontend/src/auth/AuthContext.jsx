@@ -70,9 +70,10 @@ export function AuthProvider({ children }) {
   }, [])
 
   const register = useCallback(async (details) => {
-    const session = await registerUser(details)
-    setUser(session)
-    return session
+    const created = await registerUser(details)
+    logoutUser()
+    setUser(null)
+    return created
   }, [])
 
   const logout = useCallback(() => {

@@ -8,7 +8,7 @@ import { useHashRoute } from './useHashRoute.js'
 const LandingPage = lazy(() => import('../landing/LandingPage.jsx'))
 
 export function AppShell() {
-  const { user } = useAuth()
+  const { user, loading } = useAuth()
   const { route, navigate } = useHashRoute()
 
   useEffect(() => {
@@ -16,16 +16,18 @@ export function AppShell() {
   }, [route])
 
   useEffect(() => {
+    if (loading) return
     const currentHash = window.location.hash.replace(/^#/, '') || '/'
     if (!user && route === '/app' && currentHash === '/app') {
       navigate('/login', { replace: true })
     } else if (user && (route === '/login' || route === '/register')) {
       navigate('/app', { replace: true })
     }
-  }, [user, route, navigate])
+  }, [user, loading, route, navigate])
 
-  const effectiveRoute =
-    !user && route === '/app'
+  const effectiveRoute = loading
+    ? route
+    : !user && route === '/app'
       ? '/login'
       : user && (route === '/login' || route === '/register')
         ? '/app'

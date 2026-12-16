@@ -16,19 +16,14 @@ export default function Register({ onSwitchToLogin, onBackToHome }) {
 
   function validate() {
     const errors = {}
-    const trimmedName = name.trim()
-    if (trimmedName.length < 2) {
+    if (name.trim().length < 2) {
       errors.name = 'Name must be at least 2 characters.'
-    } else if (trimmedName.length > 120) {
-      errors.name = 'Name must be 120 characters or fewer.'
     }
     if (!validateEmail(email)) {
       errors.email = 'Please enter a valid email address.'
     }
     if (password.length < 8) {
       errors.password = 'Password must be at least 8 characters.'
-    } else if (password.length > 128) {
-      errors.password = 'Password must be 128 characters or fewer.'
     }
     if (confirmPassword !== password) {
       errors.confirmPassword = 'Passwords do not match.'
@@ -46,11 +41,10 @@ export default function Register({ onSwitchToLogin, onBackToHome }) {
 
     setSubmitting(true)
     try {
-      await register({
-        name: name.trim(),
-        email: email.trim(),
-        password,
-      })
+      await register({ name, email, password })
+      if (typeof onSwitchToLogin === 'function') {
+        onSwitchToLogin()
+      }
     } catch (err) {
       setFormError(err.message || 'Unable to create account.')
     } finally {
@@ -123,7 +117,6 @@ export default function Register({ onSwitchToLogin, onBackToHome }) {
                   id="register-name"
                   type="text"
                   autoComplete="name"
-                  maxLength={120}
                   value={name}
                   onChange={(e) => {
                     setName(e.target.value)
@@ -183,7 +176,6 @@ export default function Register({ onSwitchToLogin, onBackToHome }) {
                     id="register-password"
                     type={showPassword ? 'text' : 'password'}
                     autoComplete="new-password"
-                    maxLength={128}
                     value={password}
                     onChange={(e) => {
                       setPassword(e.target.value)
@@ -222,7 +214,6 @@ export default function Register({ onSwitchToLogin, onBackToHome }) {
                   id="register-confirm"
                   type={showPassword ? 'text' : 'password'}
                   autoComplete="new-password"
-                  maxLength={128}
                   value={confirmPassword}
                   onChange={(e) => {
                     setConfirmPassword(e.target.value)
