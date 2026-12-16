@@ -1,4 +1,3 @@
-import { BrandLeafMark } from './BotanicalIcons'
 import { useAuth } from '../auth/AuthContext'
 
 function Navbar({ page, setPage }) {
@@ -20,7 +19,7 @@ function Navbar({ page, setPage }) {
           className="flex items-center gap-2.5 rounded py-1 text-left transition-colors duration-200 hover:text-accent"
         >
           <span className="text-accent">
-            <BrandLeafMark className="h-6 w-6" />
+            <img src="/agrishield-logo.webp" alt="AgriShield Logo" className="h-10 w-10 object-contain" />
           </span>
           <span className="font-serif text-xl font-semibold tracking-tight text-ink sm:text-2xl">
             AgriShield
