@@ -1206,10 +1206,15 @@ def delete_history(
         raise HTTPException(status_code=503, detail="Database unavailable.")
 
     admin_token = (os.getenv("HISTORY_ADMIN_TOKEN") or "").strip()
-    if admin_token:
-        provided = (x_history_admin_key or x_admin_token or "").strip()
-        if not provided or not _history_hmac.compare_digest(provided, admin_token):
-            raise HTTPException(status_code=403, detail="Invalid or missing admin key.")
+    if not admin_token:
+        raise HTTPException(
+            status_code=503,
+            detail="History deletion is not configured on the server.",
+        )
+
+    provided = (x_history_admin_key or x_admin_token or "").strip()
+    if not provided or not _history_hmac.compare_digest(provided, admin_token):
+        raise HTTPException(status_code=403, detail="Invalid or missing admin key.")
 
     try:
         clear_diagnosis_logs()
