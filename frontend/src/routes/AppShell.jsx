@@ -36,7 +36,7 @@ export function AppShell() {
   }
 
   if (effectiveRoute === '/app') {
-    return <App />
+    return <App initialPage="detection" />
   }
 
   if (effectiveRoute === '/login') {

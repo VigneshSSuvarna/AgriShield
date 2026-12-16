@@ -1,4 +1,3 @@
-
 import { useCallback, useEffect, useRef, useState } from 'react'
 import Navbar from './components/Navbar'
 import Home from './pages/Home'
@@ -12,8 +11,8 @@ import {
   predictSensorDiagnosis,
 } from './services/api'
 
-function App() {
-  const [page, setPage] = useState('home')
+function App({ initialPage = 'detection' }) {
+  const [page, setPage] = useState(initialPage)
   const [selectedImage, setSelectedImage] = useState(null)
   const [prediction, setPrediction] = useState(null)
   const [demoMode, setDemoMode] = useState(true)
@@ -213,13 +212,15 @@ function App() {
 
             // FEATURE 6: Six-section Markdown report
             markdown_metrics: [
-  imageResult.markdown_metrics?.trim()
-    ? `# Leaf Image Diagnosis Report\n\n${imageResult.markdown_metrics}`
-    : '',
-  sensorReport.trim()
-    ? `# Sensor & Agronomic Rule Report\n\n${sensorReport}`
-    : '',
-].filter(Boolean).join('\n\n---\n\n'),
+              imageResult.markdown_metrics?.trim()
+                ? `# Leaf Image Diagnosis Report\n\n${imageResult.markdown_metrics}`
+                : '',
+              sensorReport.trim()
+                ? `# Sensor & Agronomic Rule Report\n\n${sensorReport}`
+                : '',
+            ]
+              .filter(Boolean)
+              .join('\n\n---\n\n'),
 
             warnings:
               sensorResult.warnings ?? [],
@@ -249,7 +250,6 @@ function App() {
               'The image classification is unsupported or uncertain. ' +
               'Sensor findings are a separate agronomic assessment.'
           }
-
         } catch (sensorErr) {
           if (sensorErr?.isCanceled) {
             throw sensorErr
@@ -282,7 +282,6 @@ function App() {
       setDemoMode(false)
       setPage('results')
       window.scrollTo(0, 0)
-
     } catch (err) {
       if (err?.isCanceled) {
         setError('Detection cancelled.')
@@ -314,14 +313,12 @@ function App() {
 
   return (
     <div className="flex min-h-screen flex-col bg-paper text-ink">
-
       <Navbar
         page={page === 'results' ? 'detection' : page}
         setPage={navigateTo}
       />
 
       <div className="flex-1">
-
         {page === 'home' && (
           <Home setPage={navigateTo} />
         )}
@@ -355,12 +352,10 @@ function App() {
         {page === 'diseases' && (
           <DiseaseInfo />
         )}
-
       </div>
 
       <footer className="mt-16 border-t border-rule bg-paper-alt/60 px-6 py-8">
         <div className="mx-auto flex max-w-6xl flex-col items-start justify-between gap-3 sm:flex-row sm:items-center">
-
           <div>
             <p className="font-serif text-lg font-semibold text-ink">
               AgriShield
@@ -374,10 +369,8 @@ function App() {
           <p className="font-mono text-xs uppercase tracking-wider text-ink-faint">
             AI-Powered Crop Disease Detection
           </p>
-
         </div>
       </footer>
-
     </div>
   )
 }
