@@ -32,6 +32,8 @@ export default function Login({ onSwitchToRegister, onBackToHome }) {
     }
     if (!password) {
       errors.password = 'Please enter your password.'
+    } else if (password.length > 128) {
+      errors.password = 'Password must be 128 characters or fewer.'
     }
     setFieldErrors(errors)
     return Object.keys(errors).length === 0
@@ -46,19 +48,30 @@ export default function Login({ onSwitchToRegister, onBackToHome }) {
 
     setSubmitting(true)
     try {
-      await login({ email, password })
+      await login({ email: email.trim(), password })
       setFailedAttempts(0)
     } catch (err) {
-      const nextFailures = failedAttempts + 1
-      if (nextFailures >= MAX_FAILED_ATTEMPTS) {
-        setFailedAttempts(0)
-        setLockRemaining(LOCKOUT_SECONDS)
-        setFormError(
-          `Too many failed attempts. Please wait ${LOCKOUT_SECONDS} seconds before trying again.`
+      const status = err?.status ?? err?.cause?.response?.status
+      const isCredentialFailure =
+        status === 401 ||
+        /incorrect email or password|invalid email or password/i.test(
+          err?.message || ''
         )
+
+      if (isCredentialFailure) {
+        const nextFailures = failedAttempts + 1
+        if (nextFailures >= MAX_FAILED_ATTEMPTS) {
+          setFailedAttempts(0)
+          setLockRemaining(LOCKOUT_SECONDS)
+          setFormError(
+            `Too many failed attempts. Please wait ${LOCKOUT_SECONDS} seconds before trying again.`
+          )
+        } else {
+          setFailedAttempts(nextFailures)
+          setFormError(err.message || 'Incorrect email or password')
+        }
       } else {
-        setFailedAttempts(nextFailures)
-        setFormError(err.message || 'Incorrect email or password')
+        setFormError(err.message || 'Unable to sign in. Please try again.')
       }
     } finally {
       setSubmitting(false)
@@ -162,6 +175,7 @@ export default function Login({ onSwitchToRegister, onBackToHome }) {
                     id="login-password"
                     type={showPassword ? 'text' : 'password'}
                     autoComplete="current-password"
+                    maxLength={128}
                     value={password}
                     onChange={(e) => {
                       setPassword(e.target.value)

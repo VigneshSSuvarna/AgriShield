@@ -1,4 +1,5 @@
 import axios from 'axios'
+import { getAuthHeaders, getStoredToken } from '../auth/authStore'
 
 // Address of the FastAPI backend (normalizes trailing slashes)
 const rawBaseUrl =
@@ -12,6 +13,22 @@ const REQUEST_TIMEOUT_MS = 90000
 const HEALTH_TIMEOUT_MS = 20000
 const HEALTH_MAX_ATTEMPTS = 3
 const HEALTH_RETRY_DELAY_MS = 2000
+
+const apiClient = axios.create({
+  baseURL: API_BASE_URL,
+  timeout: REQUEST_TIMEOUT_MS,
+})
+
+apiClient.interceptors.request.use((config) => {
+  const token = getStoredToken()
+  if (token) {
+    config.headers = config.headers || {}
+    if (!config.headers.Authorization) {
+      config.headers.Authorization = `Bearer ${token}`
+    }
+  }
+  return config
+})
 
 function normalizePath(path, fallback) {
   const candidate = (path || fallback || '').trim()
@@ -84,6 +101,17 @@ function formatApiError(error, defaultMessage) {
     if (typeof detail === 'string' && detail.trim()) {
       return new Error(detail, { cause: error })
     }
+    if (Array.isArray(detail) && detail.length > 0 && detail[0]?.msg) {
+      return new Error(detail[0].msg, { cause: error })
+    }
+    if (status === 401) {
+      return new Error('Please sign in to continue.', { cause: error })
+    }
+    if (status === 409) {
+      return new Error('An account with this email already exists.', {
+        cause: error,
+      })
+    }
     if (status === 413) {
       return new Error('Image size must be less than 10 MB.', { cause: error })
     }
@@ -109,10 +137,53 @@ function formatApiError(error, defaultMessage) {
     cause: error,
   })
 }
+
+export async function registerUser({ email, password, fullName }) {
+  try {
+    const response = await apiClient.post('/auth/register', {
+      email,
+      password,
+      full_name: fullName || null,
+    })
+    return response.data
+  } catch (error) {
+    throw formatApiError(error, 'Unable to register account.')
+  }
+}
+
+export async function loginUser({ email, password }) {
+  try {
+    const response = await apiClient.post('/auth/login', {
+      email,
+      password,
+    })
+    return response.data
+  } catch (error) {
+    if (error?.response?.status === 401) {
+      throw new Error('Incorrect email or password', { cause: error })
+    }
+    throw formatApiError(error, 'Unable to sign in.')
+  }
+}
+
+export async function fetchCurrentUser(explicitToken, { signal } = {}) {
+  try {
+    const headers = explicitToken
+      ? { Authorization: `Bearer ${explicitToken}` }
+      : getAuthHeaders()
+    const response = await apiClient.get('/auth/me', {
+      headers,
+      signal,
+    })
+    return response.data
+  } catch (error) {
+    throw formatApiError(error, 'Unable to fetch user profile.')
+  }
+}
+
 export async function getDiagnosisHistory(limit = 20, offset = 0, { signal } = {}) {
-  const response = await axios.get(`${API_BASE_URL}/history`, {
+  const response = await apiClient.get('/history', {
     params: { limit, offset },
-    timeout: REQUEST_TIMEOUT_MS,
     signal,
   })
   return response.data
@@ -210,8 +281,7 @@ export async function predictLeafDisease(imageFile, { signal } = {}) {
   formData.append('file', imageFile)
 
   try {
-    const response = await axios.post(url, formData, {
-      timeout: REQUEST_TIMEOUT_MS,
+    const response = await apiClient.post(url, formData, {
       signal,
     })
     return response.data
@@ -223,11 +293,10 @@ export async function predictLeafDisease(imageFile, { signal } = {}) {
 // Send optional field sensor readings to /diagnose
 export async function predictSensorDiagnosis(sensorPayload, { signal } = {}) {
   try {
-    const response = await axios.post(
-      `${API_BASE_URL}/diagnose`,
+    const response = await apiClient.post(
+      '/diagnose',
       sensorPayload,
       {
-        timeout: REQUEST_TIMEOUT_MS,
         signal,
       }
     )
@@ -240,20 +309,17 @@ export async function predictSensorDiagnosis(sensorPayload, { signal } = {}) {
   }
 }
 
-
 // Protected server-side History deletion. Key is entered on demand; never store it in Vite env.
 export async function deleteDiagnosisHistoryItem(id, adminKey) {
-  const response = await axios.delete(`${API_BASE_URL}/history/${encodeURIComponent(id)}`, {
+  const response = await apiClient.delete(`/history/${encodeURIComponent(id)}`, {
     headers: { 'X-History-Admin-Key': adminKey },
-    timeout: REQUEST_TIMEOUT_MS,
   })
   return response.data
 }
 
 export async function clearDiagnosisHistory(adminKey) {
-  const response = await axios.delete(`${API_BASE_URL}/history`, {
+  const response = await apiClient.delete('/history', {
     headers: { 'X-History-Admin-Key': adminKey },
-    timeout: REQUEST_TIMEOUT_MS,
   })
   return response.data
 }

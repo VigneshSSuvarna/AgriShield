@@ -1,15 +1,23 @@
 /*
- * NOTE: Browser-local / demo-grade authentication gate only.
- * Credentials and sessions are stored in localStorage in the browser.
- * This is NOT a real security boundary and does not protect the backend API.
+ * Backend-backed JWT authentication store for AgriShield.
+ * Authenticates against FastAPI (/auth/register, /auth/login, /auth/me)
+ * and persists the signed JWT session in localStorage.
  */
 
-const USERS_KEY = 'agrishield.users'
 const SESSION_KEY = 'agrishield.session'
-const PBKDF2_ITERATIONS = 210000
-const SALT_BYTES = 16
+const LEGACY_USERS_KEY = 'agrishield.users'
 
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/
+
+const DEFAULT_API_BASE_URL =
+  import.meta.env.VITE_API_BASE_URL ||
+  (typeof window !== 'undefined' &&
+  (window.location.hostname === 'localhost' ||
+    window.location.hostname === '127.0.0.1')
+    ? 'http://127.0.0.1:8000'
+    : 'https://agrishield-ifci.onrender.com')
+
+const API_BASE_URL = String(DEFAULT_API_BASE_URL).replace(/\/+$/, '')
 
 function readJsonStorage(key, fallback) {
   try {
@@ -31,76 +39,73 @@ function writeJsonStorage(key, value) {
   try {
     window.localStorage.setItem(key, JSON.stringify(value))
   } catch (err) {
-    throw new Error('Unable to save authentication data to browser storage.', {
+    throw new Error('Unable to save authentication session to browser storage.', {
       cause: err,
     })
   }
 }
 
-function bytesToBase64(bytes) {
-  let binary = ''
-  for (let i = 0; i < bytes.length; i++) {
-    binary += String.fromCharCode(bytes[i])
-  }
-  return window.btoa(binary)
-}
-
-function base64ToBytes(base64) {
-  const binary = window.atob(base64)
-  const bytes = new Uint8Array(binary.length)
-  for (let i = 0; i < binary.length; i++) {
-    bytes[i] = binary.charCodeAt(i)
-  }
-  return bytes
-}
-
-function ensureWebCrypto() {
-  if (
-    typeof window === 'undefined' ||
-    !window.crypto ||
-    !window.crypto.subtle ||
-    !window.crypto.getRandomValues
-  ) {
-    throw new Error(
-      'Secure password hashing (Web Crypto) is unavailable in this context. Please open AgriShield over HTTPS or localhost.'
-    )
+function clearLegacyDemoUsers() {
+  try {
+    window.localStorage.removeItem(LEGACY_USERS_KEY)
+  } catch {
+    // ignore
   }
 }
 
-async function hashPassword(password, saltBytes) {
-  ensureWebCrypto()
-  const encoder = new TextEncoder()
-  const keyMaterial = await window.crypto.subtle.importKey(
-    'raw',
-    encoder.encode(password),
-    'PBKDF2',
-    false,
-    ['deriveBits']
-  )
-  const derivedBits = await window.crypto.subtle.deriveBits(
-    {
-      name: 'PBKDF2',
-      salt: saltBytes,
-      iterations: PBKDF2_ITERATIONS,
-      hash: 'SHA-256',
-    },
-    keyMaterial,
-    256
-  )
-  return bytesToBase64(new Uint8Array(derivedBits))
-}
-
-function getUsers() {
-  const data = readJsonStorage(USERS_KEY, [])
-  if (!Array.isArray(data)) {
-    try {
-      window.localStorage.removeItem(USERS_KEY)
-    } catch {
-      // ignore
+function formatErrorMessage(data, status) {
+  if (data) {
+    if (typeof data.detail === 'string' && data.detail.trim()) {
+      return data.detail
     }
-    return []
+    if (Array.isArray(data.detail) && data.detail.length > 0) {
+      const first = data.detail[0]
+      if (first && typeof first.msg === 'string') {
+        return first.msg
+      }
+    }
+    if (typeof data.message === 'string' && data.message.trim()) {
+      return data.message
+    }
   }
+  return `Authentication request failed (${status}).`
+}
+
+async function parseApiResponse(response) {
+  const text = await response.text()
+  let data = null
+  if (text) {
+    try {
+      data = JSON.parse(text)
+    } catch {
+      data = { detail: text }
+    }
+  }
+
+  if (!response.ok) {
+    const error = new Error(formatErrorMessage(data, response.status))
+    error.status = response.status
+    error.data = data
+    throw error
+  }
+
   return data
+}
+
+function buildSession(authPayload, fallbackName = '') {
+  const user = authPayload?.user || {}
+  const email = String(user.email || '').trim().toLowerCase()
+  const resolvedName =
+    String(user.full_name || fallbackName || email.split('@')[0] || 'Farmer').trim()
+
+  return {
+    id: user.id ?? null,
+    name: resolvedName,
+    email,
+    role: user.role || 'farmer',
+    token: String(authPayload?.access_token || ''),
+    signedInAt: new Date().toISOString(),
+  }
 }
 
 export function getSession() {
@@ -109,17 +114,33 @@ export function getSession() {
     !session ||
     typeof session !== 'object' ||
     typeof session.email !== 'string' ||
-    typeof session.name !== 'string'
+    typeof session.name !== 'string' ||
+    typeof session.token !== 'string' ||
+    !session.token
   ) {
     return null
   }
   return session
 }
 
+export function getAuthToken() {
+  const session = getSession()
+  return session ? session.token : ''
+}
+
+export function getAuthHeaders() {
+  const token = getAuthToken()
+  return token ? { Authorization: `Bearer ${token}` } : {}
+}
+
 export function validateEmail(email) {
   return EMAIL_RE.test(String(email || '').trim())
 }
 
+export function getStoredToken() {
+  const session = getSession()
+  return session ? session.token : ''
+}
 export async function registerUser({ name, email, password }) {
   const cleanName = String(name || '').trim()
   const cleanEmail = String(email || '').trim().toLowerCase()
@@ -135,32 +156,22 @@ export async function registerUser({ name, email, password }) {
     throw new Error('Password must be at least 8 characters.')
   }
 
-  const users = getUsers()
-  if (users.some((u) => String(u.email || '').toLowerCase() === cleanEmail)) {
-    throw new Error('An account with this email already exists')
-  }
+  const response = await fetch(`${API_BASE_URL}/auth/register`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify({
+      email: cleanEmail,
+      password: rawPassword,
+      full_name: cleanName,
+    }),
+  })
 
-  ensureWebCrypto()
-  const saltBytes = new Uint8Array(SALT_BYTES)
-  window.crypto.getRandomValues(saltBytes)
-  const salt = bytesToBase64(saltBytes)
-  const hash = await hashPassword(rawPassword, saltBytes)
+  const data = await parseApiResponse(response)
+  clearLegacyDemoUsers()
 
-  const newUser = {
-    name: cleanName,
-    email: cleanEmail,
-    salt,
-    hash,
-    createdAt: new Date().toISOString(),
-  }
-
-  writeJsonStorage(USERS_KEY, [...users, newUser])
-
-  const session = {
-    name: cleanName,
-    email: cleanEmail,
-    signedInAt: new Date().toISOString(),
-  }
+  const session = buildSession(data, cleanName)
   writeJsonStorage(SESSION_KEY, session)
   return session
 }
@@ -173,28 +184,62 @@ export async function loginUser({ email, password }) {
     throw new Error('Incorrect email or password')
   }
 
-  ensureWebCrypto()
-  const users = getUsers()
-  const found = users.find(
-    (u) => String(u.email || '').toLowerCase() === cleanEmail
-  )
-  if (!found || !found.salt || !found.hash) {
-    throw new Error('Incorrect email or password')
+  let data
+  try {
+    const response = await fetch(`${API_BASE_URL}/auth/login`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        email: cleanEmail,
+        password: rawPassword,
+      }),
+    })
+    data = await parseApiResponse(response)
+  } catch (err) {
+    if (err?.status === 401) {
+      throw new Error('Incorrect email or password', { cause: err })
+    }
+    throw err
   }
 
-  const saltBytes = base64ToBytes(found.salt)
-  const candidateHash = await hashPassword(rawPassword, saltBytes)
-  if (candidateHash !== found.hash) {
-    throw new Error('Incorrect email or password')
-  }
+  clearLegacyDemoUsers()
 
-  const session = {
-    name: found.name,
-    email: found.email,
-    signedInAt: new Date().toISOString(),
-  }
+  const session = buildSession(data)
   writeJsonStorage(SESSION_KEY, session)
   return session
+}
+
+export async function fetchCurrentSession() {
+  const existing = getSession()
+  if (!existing?.token) {
+    return null
+  }
+
+  try {
+    const response = await fetch(`${API_BASE_URL}/auth/me`, {
+      method: 'GET',
+      headers: {
+        Authorization: `Bearer ${existing.token}`,
+      },
+    })
+    const profile = await parseApiResponse(response)
+    const updatedSession = {
+      ...existing,
+      id: profile.id ?? existing.id,
+      email: String(profile.email || existing.email).trim().toLowerCase(),
+      name: String(profile.full_name || existing.name).trim(),
+      role: profile.role || existing.role || 'farmer',
+    }
+    writeJsonStorage(SESSION_KEY, updatedSession)
+    return updatedSession
+  } catch (err) {
+    if (err?.status === 401) {
+      logoutUser()
+    }
+    return null
+  }
 }
 
 export function logoutUser() {

@@ -1129,3 +1129,42 @@ def get_history_item(log_id: int, request: Request) -> DiagnosisHistoryItem:
     if row is None:
         raise HTTPException(status_code=404, detail="Diagnosis log not found.")
     return DiagnosisHistoryItem.model_validate(row)
+
+@app.post("/auth/register", response_model=AuthTokenResponse, status_code=201)
+def auth_register(payload: RegisterRequest, request: Request) -> AuthTokenResponse:
+    if not getattr(request.app.state, "db_ready", False):
+        raise HTTPException(status_code=503, detail="Database unavailable.")
+
+    normalized_email = payload.email.strip().lower()
+    if get_user_by_email(normalized_email) is not None:
+        raise HTTPException(
+            status_code=409,
+            detail="An account with this email already exists.",
+        )
+
+    try:
+        created = create_user(
+            email=normalized_email,
+            password_hash=hash_password(payload.password),
+            full_name=payload.full_name,
+        )
+    except DuplicateEmailError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except Exception as exc:
+        logger.exception("Failed to create user in database: %s", exc)
+        raise HTTPException(status_code=500, detail=f"Database error: {type(exc).__name__}") from exc
+
+    try:
+        token = create_access_token(
+            user_id=int(created["id"]),
+            email=str(created["email"]),
+            role=str(created.get("role") or "farmer"),
+        )
+    except Exception as exc:
+        logger.exception("Failed to sign access token: %s", exc)
+        raise HTTPException(status_code=500, detail=f"Auth token error: {exc}") from exc
+
+    return AuthTokenResponse(
+        access_token=token,
+        user=UserResponse.model_validate(created),
+    )
