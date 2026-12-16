@@ -1,21 +1,31 @@
+from __future__ import annotations
+
 import hashlib
 import importlib.metadata
-import sys
 from pathlib import Path
+import sys
 from typing import TYPE_CHECKING, Any
 
 import numpy as np
 import pandas as pd
 from sklearn.ensemble import RandomForestClassifier, VotingClassifier
-from lightgbm import LGBMClassifier
 from sklearn.impute import SimpleImputer
 from sklearn.model_selection import StratifiedKFold, cross_val_score, train_test_split
 from sklearn.pipeline import Pipeline
 from sklearn.preprocessing import StandardScaler
 from xgboost import XGBClassifier
+from lightgbm import LGBMClassifier
 
 if TYPE_CHECKING:
     import optuna
+else:
+    try:
+        import optuna
+    except ImportError:  # pragma: no cover
+        class _OptunaShim:
+            Trial = Any
+
+        optuna = _OptunaShim()  # type: ignore[assignment]
 
 
 ROOT = Path(__file__).resolve().parents[3]
@@ -205,8 +215,8 @@ def tune_one_model(
     y_train: pd.Series,
     n_trials: int,
 ):
-    import optuna
-
+    if not hasattr(optuna, "create_study"):
+        raise ImportError("optuna is required for hyperparameter tuning.")
     if n_trials < 1:
         raise ValueError("n_trials must be at least 1.")
 

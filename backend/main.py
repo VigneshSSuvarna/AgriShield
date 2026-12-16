@@ -14,14 +14,24 @@ from threading import Lock
 import time
 from typing import Any, Dict, List, Optional, Tuple
 
-from fastapi import FastAPI, File, Header as _HistoryHeader, HTTPException, Query, Request, UploadFile
+from fastapi import Depends, FastAPI, File, Header as _HistoryHeader, HTTPException, Query, Request, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 import joblib
 import numpy as np
 from PIL import Image
 
+from backend.auth import (
+    create_access_token,
+    get_current_user,
+    get_optional_current_user,
+    hash_password,
+    verify_password,
+)
 from backend.db import (
+    DuplicateEmailError,
+    create_user,
     get_diagnosis_log,
+    get_user_by_email,
     init_db,
     list_diagnosis_logs,
     save_diagnosis_log,
@@ -34,6 +44,7 @@ from backend.ml_engine.input_validation import (
 )
 from backend.ml_engine.predict import predict_sensor_diagnosis
 from backend.schemas import (
+    AuthTokenResponse,
     DiagnoseRequest,
     DiagnoseResponse,
     DiagnosisHistoryItem,
@@ -41,7 +52,10 @@ from backend.schemas import (
     DiagnosisOutput,
     GradCAMResponse,
     ImageDiagnosisResponse,
+    LoginRequest,
+    RegisterRequest,
     ShapDriver,
+    UserResponse,
 )
 from backend.shap_explainer import compute_shap_drivers
 from backend.xai_rules.ensemble_shap import EnsembleSHAP
@@ -652,6 +666,74 @@ def health(request: Request) -> dict:
     }
 
 
+@app.post("/auth/register", response_model=AuthTokenResponse, status_code=201)
+def auth_register(payload: RegisterRequest, request: Request) -> AuthTokenResponse:
+    if not getattr(request.app.state, "db_ready", False):
+        raise HTTPException(status_code=503, detail="Database unavailable.")
+
+    normalized_email = payload.email.strip().lower()
+    if get_user_by_email(normalized_email) is not None:
+        raise HTTPException(
+            status_code=409,
+            detail="An account with this email already exists.",
+        )
+
+    try:
+        created = create_user(
+            email=normalized_email,
+            password_hash=hash_password(payload.password),
+            full_name=payload.full_name,
+        )
+    except DuplicateEmailError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except Exception as exc:
+        logger.exception("Failed to register user: %s", exc)
+        raise HTTPException(status_code=500, detail="Registration failed.") from exc
+
+    token = create_access_token(
+        user_id=int(created["id"]),
+        email=str(created["email"]),
+        role=str(created.get("role") or "farmer"),
+    )
+    return AuthTokenResponse(
+        access_token=token,
+        user=UserResponse.model_validate(created),
+    )
+
+
+@app.post("/auth/login", response_model=AuthTokenResponse)
+def auth_login(payload: LoginRequest, request: Request) -> AuthTokenResponse:
+    if not getattr(request.app.state, "db_ready", False):
+        raise HTTPException(status_code=503, detail="Database unavailable.")
+
+    user = get_user_by_email(payload.email.strip().lower())
+    if (
+        user is None
+        or not user.get("is_active", True)
+        or not verify_password(payload.password, str(user.get("password_hash") or ""))
+    ):
+        raise HTTPException(
+            status_code=401,
+            detail="Invalid email or password.",
+        )
+
+    token = create_access_token(
+        user_id=int(user["id"]),
+        email=str(user["email"]),
+        role=str(user.get("role") or "farmer"),
+    )
+    safe_user = {k: v for k, v in user.items() if k != "password_hash"}
+    return AuthTokenResponse(
+        access_token=token,
+        user=UserResponse.model_validate(safe_user),
+    )
+
+
+@app.get("/auth/me", response_model=UserResponse)
+def auth_me(current_user: Dict[str, Any] = Depends(get_current_user)) -> UserResponse:
+    return UserResponse.model_validate(current_user)
+
+
 def _init_gradcam_service():
     backend_pref = os.getenv("GRADCAM_BACKEND", "auto").strip().lower()
     if backend_pref == "onnx":
@@ -709,6 +791,7 @@ def _generate_image_gradcam(batch, expected_label, expected_confidence):
 async def diagnose_image(
     request: Request,
     file: UploadFile = File(...),
+    current_user: Optional[Dict[str, Any]] = Depends(get_optional_current_user),
 ) -> ImageDiagnosisResponse:
     raw_bytes = await file.read()
     filename = _validate_and_read_upload(file, raw_bytes)
@@ -829,6 +912,7 @@ async def diagnose_image(
                     "is_low_confidence": is_low_confidence,
                     "classification_status": classification_status,
                 },
+                user_id=int(current_user["id"]) if current_user else None,
             )
         except Exception as exc:
             logger.warning("Failed to persist image diagnosis log: %s", exc)
@@ -887,7 +971,11 @@ async def diagnose_image(
 
 
 @app.post("/diagnose", response_model=DiagnoseResponse)
-def diagnose(payload: DiagnoseRequest, request: Request) -> DiagnosisOutput:
+def diagnose(
+    payload: DiagnoseRequest,
+    request: Request,
+    current_user: Optional[Dict[str, Any]] = Depends(get_optional_current_user),
+) -> DiagnosisOutput:
     model = getattr(request.app.state, "model", None)
     scaler = getattr(request.app.state, "scaler", None)
     feature_order = getattr(request.app.state, "feature_order", DEFAULT_FEATURE_ORDER)
@@ -966,27 +1054,19 @@ def diagnose(payload: DiagnoseRequest, request: Request) -> DiagnosisOutput:
             for flag in truth_table_flags
         ]
         serialized_drivers = [
-            {"feature": drv.feature, "impact": drv.impact}
-            for drv in shap_drivers
+            {"feature": d.feature, "impact": d.impact} for d in shap_drivers
         ]
 
-        contract_data: Dict[str, Any] = {
+        contract = {
             "prediction": prediction,
             "prediction_type": getattr(request.app.state, "prediction_type", "diagnosis"),
-            "confidence": max(probabilities.values()) if probabilities else None,
             "probabilities": probabilities,
             "truth_table_flags": serialized_flags,
             "shap_drivers": serialized_drivers,
             "counterfactuals": [],
             "warnings": all_warnings,
-            "input_payload": sanitized_values,
         }
-
-        markdown_metrics = _build_markdown_report(
-            contract_data,
-            validation_warnings,
-            anomaly_flags,
-        )
+        markdown_report = _build_markdown_report(contract, validation_warnings, anomaly_flags)
 
         if getattr(request.app.state, "db_ready", False):
             try:
@@ -995,8 +1075,9 @@ def diagnose(payload: DiagnoseRequest, request: Request) -> DiagnosisOutput:
                     probabilities=probabilities,
                     truth_table_flags=serialized_flags,
                     shap_drivers=serialized_drivers,
-                    markdown_report=markdown_metrics,
-                    input_payload=sanitized_values,
+                    markdown_report=markdown_report,
+                    input_payload=payload.model_dump(),
+                    user_id=int(current_user["id"]) if current_user else None,
                 )
             except Exception as exc:
                 logger.warning("Failed to persist sensor diagnosis log: %s", exc)
@@ -1005,7 +1086,7 @@ def diagnose(payload: DiagnoseRequest, request: Request) -> DiagnosisOutput:
             counterfactuals=[],
             prediction=prediction,
             probabilities=probabilities,
-            markdown_metrics=markdown_metrics,
+            markdown_metrics=markdown_report,
             truth_table_flags=truth_table_flags,
             shap_drivers=shap_drivers,
             shap_available=shap_available,
@@ -1015,10 +1096,7 @@ def diagnose(payload: DiagnoseRequest, request: Request) -> DiagnosisOutput:
         raise
     except Exception as exc:
         logger.exception("Sensor diagnosis failed: %s", exc)
-        raise HTTPException(
-            status_code=500,
-            detail="Sensor diagnosis failed.",
-        ) from exc
+        raise HTTPException(status_code=500, detail="Sensor diagnosis failed.") from exc
 
 
 @app.get("/history", response_model=DiagnosisHistoryResponse)
@@ -1026,34 +1104,28 @@ def get_history(
     request: Request,
     limit: int = Query(default=20, ge=1, le=100),
     offset: int = Query(default=0, ge=0),
+    x_admin_token: Optional[str] = _HistoryHeader(default=None, alias="X-Admin-Token"),
 ) -> DiagnosisHistoryResponse:
     if not getattr(request.app.state, "db_ready", False):
-        return DiagnosisHistoryResponse(items=[], total=0)
-    try:
-        rows = list_diagnosis_logs(limit=limit, offset=offset)
-        items = [DiagnosisHistoryItem.model_validate(r) for r in rows]
-        return DiagnosisHistoryResponse(items=items, total=len(items))
-    except Exception as exc:
-        logger.warning("Failed to fetch diagnosis history: %s", exc)
-        raise HTTPException(status_code=500, detail="Failed to load diagnosis history.") from exc
+        raise HTTPException(status_code=503, detail="Database unavailable.")
+
+    admin_token = (os.getenv("HISTORY_ADMIN_TOKEN") or "").strip()
+    if admin_token:
+        provided = (x_admin_token or "").strip()
+        if not provided or not _history_hmac.compare_digest(provided, admin_token):
+            raise HTTPException(status_code=401, detail="Invalid or missing admin token.")
+
+    rows = list_diagnosis_logs(limit=limit, offset=offset)
+    items = [DiagnosisHistoryItem.model_validate(r) for r in rows]
+    return DiagnosisHistoryResponse(items=items, total=len(items))
 
 
 @app.get("/history/{log_id}", response_model=DiagnosisHistoryItem)
-def get_history_by_id(
-    log_id: int,
-    request: Request,
-    x_history_signature: Optional[str] = _HistoryHeader(default=None),
-) -> DiagnosisHistoryItem:
+def get_history_item(log_id: int, request: Request) -> DiagnosisHistoryItem:
     if not getattr(request.app.state, "db_ready", False):
-        raise HTTPException(status_code=503, detail="Database unavailable")
-    secret = (os.getenv("HISTORY_SIGNING_SECRET") or "").strip()
-    if secret and x_history_signature:
-        expected = _history_hmac.new(
-            secret.encode("utf-8"), str(log_id).encode("utf-8"), "sha256"
-        ).hexdigest()
-        if not _history_hmac.compare_digest(expected, x_history_signature.strip()):
-            raise HTTPException(status_code=403, detail="Invalid history signature")
+        raise HTTPException(status_code=503, detail="Database unavailable.")
+
     row = get_diagnosis_log(log_id)
     if row is None:
-        raise HTTPException(status_code=404, detail="Diagnosis not found")
+        raise HTTPException(status_code=404, detail="Diagnosis log not found.")
     return DiagnosisHistoryItem.model_validate(row)

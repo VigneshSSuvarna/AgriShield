@@ -48,7 +48,7 @@ def test_health_and_history_endpoints():
 
             missing = client.get("/history/999999")
             assert missing.status_code == 404
-            assert missing.json()["detail"] == "Diagnosis not found"
+            assert missing.json()["detail"] == "Diagnosis log not found."
 
 
 def test_diagnose_and_diagnose_image():

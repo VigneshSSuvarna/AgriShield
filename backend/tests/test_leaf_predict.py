@@ -45,10 +45,18 @@ def test_leaf_prediction_onnx_nine_classes():
     json.dumps(res)
 
 
-def test_leaf_prediction_keras_fallback_when_onnx_missing(tmp_path):
+def test_leaf_prediction_keras_fallback_when_onnx_missing(tmp_path, monkeypatch):
     if not SAMPLE_LEAF_IMAGE.is_file():
         pytest.skip("Sample leaf image missing")
 
+    import numpy as np
+    from backend.ml_engine import predict as leaf_predict_mod
+
+    class _FakeKerasModel:
+        def predict(self, batch, verbose=0):
+            return np.full((len(batch), 9), 1.0 / 9.0, dtype=np.float32)
+
+    monkeypatch.setattr(leaf_predict_mod, "_load_keras_leaf_model", lambda *args, **kwargs: _FakeKerasModel())
     missing_onnx = tmp_path / "missing.onnx"
     res = predict_leaf_disease(SAMPLE_LEAF_IMAGE, onnx_model_path=missing_onnx)
     assert res["engine"] == "keras"
