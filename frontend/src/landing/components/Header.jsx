@@ -1,6 +1,5 @@
-import { useEffect, useRef, useState } from 'react'
+﻿import { useEffect, useRef, useState } from 'react'
 import { ANNOUNCEMENT, scrollToSection } from '../data/content'
-import { BrandLeafMark } from './BrandLeafMark'
 import { NavOverlay } from './NavOverlay'
 
 export function Header({ onGetStarted, reducedMotion }) {
@@ -56,7 +55,7 @@ export function Header({ onGetStarted, reducedMotion }) {
                 aria-label="Dismiss announcement"
                 className="rounded px-1.5 py-0.5 font-mono text-xs text-paper/60 transition-colors duration-200 hover:text-paper"
               >
-                ×
+                Ã—
               </button>
             </div>
           </div>
@@ -76,7 +75,7 @@ export function Header({ onGetStarted, reducedMotion }) {
               className="inline-flex items-center gap-2.5 rounded py-1 transition-opacity duration-300 hover:opacity-85"
             >
               <span className="text-accent">
-                <BrandLeafMark className="h-6 w-6" />
+                <img src="/agrishield-logo.webp" alt="AgriShield Logo" className="h-8 w-8 object-contain" />
               </span>
               <span className="font-serif text-xl font-semibold tracking-tight sm:text-2xl">
                 AgriShield
@@ -123,3 +122,4 @@ export function Header({ onGetStarted, reducedMotion }) {
     </>
   )
 }
+

@@ -1,5 +1,4 @@
-import { FOOTER_CONTENT, scrollToSection } from '../data/content'
-import { BrandLeafMark } from './BrandLeafMark'
+﻿import { FOOTER_CONTENT, scrollToSection } from '../data/content'
 
 export function Footer({ onGetStarted, reducedMotion }) {
   return (
@@ -13,7 +12,7 @@ export function Footer({ onGetStarted, reducedMotion }) {
               className="inline-flex items-center gap-2.5"
             >
               <span className="text-accent">
-                <BrandLeafMark className="h-6 w-6" />
+                <img src="/agrishield-logo.webp" alt="AgriShield Logo" className="h-8 w-8 object-contain" />
               </span>
               <span className="font-serif text-2xl font-semibold tracking-tight">
                 AgriShield
@@ -70,10 +69,11 @@ export function Footer({ onGetStarted, reducedMotion }) {
             {FOOTER_CONTENT.copyright}
           </p>
           <p className="font-mono text-[11px] uppercase tracking-widest text-paper/45">
-            TOMATO · POTATO · CORN — 9 CLASSES
+            TOMATO Â· POTATO Â· CORN â€” 9 CLASSES
           </p>
         </div>
       </div>
     </footer>
   )
 }
+
