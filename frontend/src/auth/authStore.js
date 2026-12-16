@@ -19,15 +19,24 @@ const DEFAULT_API_BASE_URL =
 
 const API_BASE_URL = String(DEFAULT_API_BASE_URL).replace(/\/+$/, '')
 
-function readJsonStorage(key, fallback) {
+function clearPersistentSession() {
   try {
-    const raw = window.localStorage.getItem(key)
+    window.localStorage.removeItem(SESSION_KEY)
+  } catch {
+    // ignore storage cleanup errors
+  }
+}
+
+function readJsonStorage(key, fallback) {
+  clearPersistentSession()
+  try {
+    const raw = window.sessionStorage.getItem(key)
     if (raw === null) return fallback
     const parsed = JSON.parse(raw)
     return parsed ?? fallback
   } catch {
     try {
-      window.localStorage.removeItem(key)
+      window.sessionStorage.removeItem(key)
     } catch {
       // ignore storage cleanup errors
     }
@@ -36,8 +45,9 @@ function readJsonStorage(key, fallback) {
 }
 
 function writeJsonStorage(key, value) {
+  clearPersistentSession()
   try {
-    window.localStorage.setItem(key, JSON.stringify(value))
+    window.sessionStorage.setItem(key, JSON.stringify(value))
   } catch (err) {
     throw new Error('Unable to save authentication session to browser storage.', {
       cause: err,
@@ -241,8 +251,9 @@ export async function fetchCurrentSession() {
 }
 
 export function logoutUser() {
+  clearPersistentSession()
   try {
-    window.localStorage.removeItem(SESSION_KEY)
+    window.sessionStorage.removeItem(SESSION_KEY)
   } catch {
     // ignore
   }
