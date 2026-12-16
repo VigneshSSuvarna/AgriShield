@@ -86,8 +86,7 @@ function App({ initialPage = 'home' }) {
   }, [runHealthCheck])
 
   const backendReady = Boolean(
-    backendHealth.reachable &&
-    backendHealth.image_model_loaded
+    backendHealth.reachable
   )
 
   function navigateTo(newPage) {

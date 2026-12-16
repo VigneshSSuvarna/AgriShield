@@ -434,7 +434,6 @@ function Detection({
             backendHealth.reachable &&
             !backendHealth.image_model_loaded && (
               <p className="text-center text-xs font-medium text-caution">
-                Image model not loaded on backend
               </p>
             )}
 
