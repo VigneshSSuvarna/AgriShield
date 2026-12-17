@@ -1,5 +1,28 @@
 ﻿import { useState } from 'react'
 
+function toCleanString(value, fallback = '') {
+  if (value === null || value === undefined) return fallback
+  if (typeof value === 'string') return value
+  if (typeof value === 'number' || typeof value === 'boolean') return String(value)
+  try {
+    return JSON.stringify(value)
+  } catch {
+    return fallback
+  }
+}
+
+function normalizeForPdf(text) {
+  return toCleanString(text)
+    .replace(/\u2014/g, '--')
+    .replace(/\u2013/g, '-')
+    .replace(/\u2192/g, '->')
+    .replace(/[\u2018\u2019]/g, "'")
+    .replace(/[\u201C\u201D]/g, '"')
+    .replace(/[^\x20-\x7E\u00A0-\u00FF]/g, ' ')
+    .replace(/\s{2,}/g, ' ')
+    .trim()
+}
+
 export default function ReportDownloads({
   markdown = '',
   isDemo = false,
@@ -7,7 +30,8 @@ export default function ReportDownloads({
 }) {
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
-  const hasReport = typeof markdown === 'string' && markdown.trim().length > 0
+  const safeMarkdown = toCleanString(markdown)
+  const hasReport = safeMarkdown.trim().length > 0
 
   function filename(extension) {
     const stamp = new Date().toISOString().replace(/[:.]/g, '-')
@@ -16,19 +40,20 @@ export default function ReportDownloads({
 
   function downloadMarkdown() {
     if (!hasReport) return
+    const meta = reportMetadata && typeof reportMetadata === 'object' ? reportMetadata : {}
     const header = [
       '# AgriShield Agronomic Diagnosis Report',
       '',
-      `- Scan timestamp: ${reportMetadata.scanTimestamp || 'Not recorded'}`,
-      `- Crop: ${reportMetadata.crop || 'Not supplied'}`,
-      `- Input: ${reportMetadata.inputSummary || 'Not supplied'}`,
-      `- Confidence: ${reportMetadata.confidence || 'Not available'}`,
-      `- Status: ${reportMetadata.status || (isDemo ? 'Sample' : 'Diagnosis')}`,
+      `- Scan timestamp: ${toCleanString(meta.scanTimestamp, 'Not recorded')}`,
+      `- Crop: ${toCleanString(meta.crop, 'Not supplied')}`,
+      `- Input: ${toCleanString(meta.inputSummary, 'Not supplied')}`,
+      `- Confidence: ${toCleanString(meta.confidence, 'Not available')}`,
+      `- Status: ${toCleanString(meta.status, isDemo ? 'Sample' : 'Diagnosis')}`,
       '',
       '---',
       '',
     ].join('\n')
-    const blob = new Blob([header, markdown], { type: 'text/markdown;charset=utf-8' })
+    const blob = new Blob([header, safeMarkdown], { type: 'text/markdown;charset=utf-8' })
     const url = URL.createObjectURL(blob)
     const link = document.createElement('a')
     link.href = url
@@ -45,6 +70,7 @@ export default function ReportDownloads({
     setError('')
 
     try {
+      const meta = reportMetadata && typeof reportMetadata === 'object' ? reportMetadata : {}
       const { jsPDF } = await import('jspdf')
       const pdf = new jsPDF({ orientation: 'portrait', unit: 'mm', format: 'a4' })
       const width = pdf.internal.pageSize.getWidth()
@@ -57,25 +83,22 @@ export default function ReportDownloads({
       pdf.setFont('helvetica', 'bold')
       pdf.setFontSize(15)
       pdf.text('AgriShield Agronomic Diagnosis Report', 14, y)
+
+      const confidenceBadge = normalizeForPdf(meta.confidence) || 'Confidence N/A'
       pdf.setFillColor(232, 246, 236)
       pdf.roundedRect(width - 62, 9, 48, 9, 1.5, 1.5, 'F')
       pdf.setTextColor(38, 84, 58)
       pdf.setFontSize(8)
-      pdf.text(
-        reportMetadata.confidence || 'Confidence N/A',
-        width - 38,
-        14.5,
-        { align: 'center' }
-      )
+      pdf.text(confidenceBadge, width - 38, 14.5, { align: 'center' })
       y += 5
 
       pdf.setFont('helvetica', 'normal')
       pdf.setFontSize(8)
       pdf.setTextColor(75, 85, 78)
       const metadataLines = [
-        `Scan: ${reportMetadata.scanTimestamp || 'Not recorded'}`,
-        `Crop: ${reportMetadata.crop || 'Not supplied'} | Input: ${reportMetadata.inputSummary || 'Not supplied'}`,
-        `Confidence: ${reportMetadata.confidence || 'Not available'} | Status: ${reportMetadata.status || (isDemo ? 'Sample' : 'Diagnosis')}`,
+        `Scan: ${normalizeForPdf(meta.scanTimestamp) || 'Not recorded'}`,
+        `Crop: ${normalizeForPdf(meta.crop) || 'Not supplied'} | Input: ${normalizeForPdf(meta.inputSummary) || 'Not supplied'}`,
+        `Confidence: ${confidenceBadge} | Status: ${normalizeForPdf(meta.status) || (isDemo ? 'Sample' : 'Diagnosis')}`,
       ]
       for (const metadataLine of metadataLines) {
         const wrappedMetadata = pdf.splitTextToSize(metadataLine, width - 28)
@@ -84,15 +107,15 @@ export default function ReportDownloads({
       }
       y += 2
 
-      for (const raw of markdown.split(/\r?\n/)) {
+      for (const raw of safeMarkdown.split(/\r?\n/)) {
         let line = raw.trim()
         if (!line) {
           y += 3
           continue
         }
 
-        // Skip horizontal divider lines and GFM table alignment rows
-        if (/^([-*_])\1{2,}$/.test(line)) {
+        // Skip horizontal divider lines (---, ***, ___) and GFM table alignment rows
+        if (/^([-*_])\1{2,}\s*$/.test(line)) {
           y += 2
           continue
         }
@@ -106,31 +129,28 @@ export default function ReportDownloads({
         line = line
           .replace(/!\[([^\]]*)\]\([^)]+\)/g, '$1')
           .replace(/\[([^\]]+)\]\([^)]+\)/g, '$1')
-          .replace(/→/g, '->')
           .replace(/[*_`]/g, '')
           .replace(/^\s*[-+]\s+/, '- ')
           .replace(/\|/g, ' | ')
-          .replace(/[^\x20-\x7E\u00A0-\u00FF]/g, ' ')
-          .replace(/\s{2,}/g, ' ')
-          .trim()
 
+        line = normalizeForPdf(line)
         if (!line) continue
 
-        const size = heading ? 10.5 : 9
-        pdf.setFont('helvetica', heading ? 'bold' : 'normal')
-        pdf.setFontSize(size)
+        const isHeading = Boolean(heading)
+        pdf.setFont('helvetica', isHeading ? 'bold' : 'normal')
+        pdf.setFontSize(isHeading ? 10.5 : 9)
         pdf.setTextColor(35, 45, 40)
 
         const wrapped = pdf.splitTextToSize(line, width - 28)
         for (const text of wrapped) {
-          if (y > height - 12) {
+          if (y > height - 14) {
             pdf.addPage()
-            y = 12
+            y = 14
           }
           pdf.text(text, 14, y)
-          y += heading ? 4.8 : 4.1
+          y += isHeading ? 4.8 : 4.1
         }
-        y += heading ? 1.5 : 0.5
+        y += isHeading ? 1.5 : 0.5
       }
 
       const totalPages = pdf.getNumberOfPages()
@@ -146,7 +166,7 @@ export default function ReportDownloads({
 
       pdf.save(filename('pdf'))
     } catch (err) {
-      console.error(err)
+      console.error('PDF export error:', err)
       setError('PDF generation failed. Please try again.')
     } finally {
       setBusy(false)
