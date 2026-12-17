@@ -1,20 +1,22 @@
-import { useEffect, useState } from 'react'
+import { useState } from 'react'
 
 function RetailLocatorCard({ crop = 'Crop', predictedLabel = '' }) {
   const [location, setLocation] = useState('')
   const [coordinates, setCoordinates] = useState(null)
-  const [locationStatus, setLocationStatus] = useState(() =>
-    navigator.geolocation
-      ? 'Getting your location...'
-      : 'Enter a city, town, or 6-digit PIN code.'
+  const [locationStatus, setLocationStatus] = useState(
+    'Enter a city, town, or 6-digit PIN code, or choose Use my location.'
   )
   const [mapUrl, setMapUrl] = useState('')
 
-  useEffect(() => {
+  function requestLocation() {
     if (!navigator.geolocation) {
+      setLocationStatus(
+        'Location is unavailable in this browser. Enter a city, town, or PIN code.'
+      )
       return
     }
 
+    setLocationStatus('Requesting your location...')
     navigator.geolocation.getCurrentPosition(
       ({ coords }) => {
         setCoordinates({ lat: coords.latitude, lng: coords.longitude })
@@ -26,13 +28,17 @@ function RetailLocatorCard({ crop = 'Crop', predictedLabel = '' }) {
       },
       { enableHighAccuracy: false, timeout: 8000, maximumAge: 300000 }
     )
-  }, [])
+  }
 
   function openNearbyStores() {
     let url
     const trimmed = location.trim()
 
     if (trimmed) {
+      if (/^\d+$/.test(trimmed) && !/^\d{6}$/.test(trimmed)) {
+        setLocationStatus('Enter a 6-digit PIN code or a city or town name.')
+        return
+      }
       url = `https://www.google.com/maps/search/agri+input+fertilizer+shop+seed+store+KVK+near+${encodeURIComponent(trimmed)}`
     } else if (coordinates) {
       url = `https://www.google.com/maps/search/agri+input+fertilizer+shop+seed+store+KVK/@${coordinates.lat},${coordinates.lng},14z`
@@ -71,8 +77,12 @@ function RetailLocatorCard({ crop = 'Crop', predictedLabel = '' }) {
           <input
             type="text"
             value={location}
-            onChange={(event) => setLocation(event.target.value)}
+            onChange={(event) => {
+              setLocation(event.target.value)
+              setMapUrl('')
+            }}
             placeholder="City, town or 6-digit PIN code"
+            autoComplete="postal-code"
             className="w-full rounded border border-rule-strong bg-paper px-3.5 py-3 text-sm text-ink placeholder:text-ink-faint focus:border-accent focus:outline-none focus:ring-2 focus:ring-accent/20"
           />
         </label>
@@ -81,6 +91,13 @@ function RetailLocatorCard({ crop = 'Crop', predictedLabel = '' }) {
           className="rounded-md bg-accent px-5 py-3 text-sm font-semibold text-card transition-colors hover:bg-accent-hover"
         >
           Open nearby shops
+        </button>
+        <button
+          type="button"
+          onClick={requestLocation}
+          className="rounded-md border border-rule-strong bg-paper px-5 py-3 text-sm font-semibold text-ink transition-colors hover:border-accent hover:text-accent"
+        >
+          Use my location
         </button>
       </form>
 

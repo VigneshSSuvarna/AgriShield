@@ -7,7 +7,7 @@ from typing import Any, Dict, List
 REPORT_HEADINGS = [
     "Executive Diagnosis & Confidence Summary",
     "Pathogen / Agronomic Mechanism & Risk Assessment",
-    "Explainable AI & Symbolic Rule Audit",
+    "Explainable AI (SHAP) & Symbolic Rule Audit (R1–R10)",
     "Immediate 48-Hour Field Action Plan",
     "Targeted Treatment, Irrigation & Soil Remediation",
     "14-Day Monitoring & Preventive Schedule",
@@ -24,27 +24,25 @@ Use EXACTLY these six section headings:
 
 ### 1. Executive Diagnosis & Confidence Summary
 ### 2. Pathogen / Agronomic Mechanism & Risk Assessment
-### 3. Explainable AI & Symbolic Rule Audit
+### 3. Explainable AI (SHAP) & Symbolic Rule Audit (R1–R10)
 ### 4. Immediate 48-Hour Field Action Plan
 ### 5. Targeted Treatment, Irrigation & Soil Remediation
 ### 6. 14-Day Monitoring & Preventive Schedule
 
 Instructions:
-- State the predicted crop or condition and confidence.
-- Explain what is known about the risk using supplied data.
-- If disease mechanisms or leaf-image lesion details are unknown, say so.
-- Explain SHAP as a contribution to model output, not causation.
-- Discuss TRUE, FALSE and UNKNOWN rule states accurately.
-- Include available counterfactual sensor adjustments and feasibility/verification notes.
-- Distinguish numeric rule changes from proven ML changes.
-- Explain available immediate and preventive actions.
-- Include Day 3, Day 7 and Day 14 monitoring reminders.
+- Write approximately 450–650 words across all six sections; finish every section.
+- State the predicted crop or condition, confidence, status, and important limitations.
+- Explain the supplied causal agent, visual symptoms, and favorable conditions when present.
+- Explain SHAP as a contribution to model output, not agricultural causation.
+- Audit the available R1–R10 flags accurately; distinguish TRUE, FALSE, and UNKNOWN.
+- Include supplied counterfactual targets and their feasibility; do not imply they guarantee an ML change.
+- Give a practical first-48-hour plan, targeted treatment and soil/irrigation guidance.
+- Include specific Day 3, Day 7, and Day 14 monitoring and prevention actions.
+- Use only supplied context; say when measurements, weather, or field verification are unavailable.
 - Do not invent pathogens, measurements, crop-specific
   thresholds, chemical dosages or treatment guarantees.
-- If evidence is missing, say it is unavailable.
 - Recommend consulting a qualified local agronomist
   before pesticide or fertilizer application.
-- Aim for 450 to 650 words when sufficient data is available.
 
 Return only a complete Markdown report.
 """
@@ -147,6 +145,7 @@ def build_diagnosis_messages(
         "model_version": data.get("model_version"),
         "lesion_severity": data.get("lesion_severity"),
         "crop_metadata": data.get("crop_metadata"),
+        "disease_context": _as_dict(data.get("disease_context")),
         "crop": data.get("crop"),
         "disease": data.get("disease"),
         "sensor_inputs": _extract_sensor_inputs(data),
@@ -191,6 +190,7 @@ def assemble_markdown_report(
     counterfactuals = data.get("counterfactuals") or []
     warnings = data.get("warnings") or []
     action_plan = _as_dict(data.get("action_plan"))
+    disease_context = _as_dict(data.get("disease_context"))
 
     confidence = _probability(probabilities.get(prediction))
     if confidence is None:
@@ -230,12 +230,20 @@ def assemble_markdown_report(
     if lesion_severity is not None and str(lesion_severity).strip():
         summary_bullets.append(f"**Lesion severity:** {lesion_severity}")
     if crop_metadata:
+        if isinstance(crop_metadata, dict):
+            crop_metadata = ", ".join(
+                f"{key}: {value}"
+                for key, value in crop_metadata.items()
+                if value is not None
+            )
         summary_bullets.append(f"**Crop metadata:** {crop_metadata}")
     if sensor_inputs:
         formatted_sensors = ", ".join(f"{k}={v}" for k, v in sensor_inputs.items())
         summary_bullets.append(f"**Supplied sensor readings:** {formatted_sensors}")
 
-    warning_items = [str(item) for item in warnings if item is not None and str(item).strip()]
+    warning_items = [
+        str(item) for item in warnings if item is not None and str(item).strip()
+    ][:3]
 
     if isinstance(flags, dict):
         flags = [{"rule": key, "status": value} for key, value in flags.items()]
@@ -249,13 +257,13 @@ def assemble_markdown_report(
         status = str(item_dict.get("status") or "UNKNOWN")
         message = str(item_dict.get("message") or "").strip()
         suffix = f" {message}" if message else ""
-        rule_lines.append(f"**{rule}: {status}.**{suffix}")
+        rule_lines.append(f"**{rule}: {status}.**{suffix[:120]}")
 
     shap_lines: List[str] = []
     if llm_driver_bullets and llm_driver_bullets.strip():
-        shap_lines.extend(_items(llm_driver_bullets))
+        shap_lines.extend(_items(llm_driver_bullets)[:5])
     else:
-        for item in drivers:
+        for item in drivers[:5]:
             item_dict = _as_dict(item)
             try:
                 impact = float(item_dict.get("impact"))
@@ -275,7 +283,7 @@ def assemble_markdown_report(
             )
 
     counterfactual_lines: List[str] = []
-    for item in counterfactuals:
+    for item in counterfactuals[:3]:
         item_dict = _as_dict(item)
         if not item_dict:
             continue
@@ -304,10 +312,26 @@ def assemble_markdown_report(
             f"{target}{unit_suffix}{delta_part}.{feas_part}{note_part}"
         )
 
-    immediate = _items(action_plan.get("immediate_actions"))
-    treatment = _items(action_plan.get("treatment_and_soil"))
+    immediate = (
+        _items(action_plan.get("immediate_actions"))
+        or _items(disease_context.get("immediate_actions"))
+    )[:3]
+    has_explicit_immediate = bool(immediate)
+    treatment = (
+        _items(action_plan.get("treatment_and_soil"))
+        or _items(disease_context.get("treatment_protocol"))
+    )[:3]
+    has_explicit_treatment = bool(treatment)
     monitoring = _items(action_plan.get("monitoring_schedule"))
-    prevention = _items(action_plan.get("prevention_tips"))
+    has_explicit_monitoring = bool(monitoring)
+    prevention = (
+        _items(action_plan.get("prevention_tips"))
+        or _items(disease_context.get("preventive_practices"))
+    )[:3]
+
+    causal_agent = str(disease_context.get("causal_agent") or "").strip()
+    visual_symptoms = _items(disease_context.get("visual_symptoms"))[:2]
+    favorable_conditions = _items(disease_context.get("favorable_conditions"))[:2]
 
     if not monitoring:
         monitoring = [
@@ -333,6 +357,52 @@ def assemble_markdown_report(
         counterfactual_lines,
         "No verified numeric counterfactual adjustment was available for this diagnosis.",
     )
+    rule_audit_note = (
+        "Counterfactuals are targets, not guaranteed model changes or prescriptions. "
+        "SHAP describes scores, not causes. TRUE means met, FALSE not met, and UNKNOWN "
+        "means missing evidence. Flags use supplied inputs, not field confirmation; "
+        "FALSE or UNKNOWN does not rule out risk."
+        if rule_lines
+        else "A counterfactual target describes a numeric rule change; it does not guarantee "
+        "an ML prediction change, prove causation, or specify an application rate. "
+        "SHAP contributions are not causes or pathogen evidence. R1–R10 check their "
+        "stated inputs, not laboratory confirmation. TRUE means a condition evaluated "
+        "true, FALSE means it did not, and UNKNOWN means evidence was missing; neither "
+        "FALSE nor UNKNOWN proves field risk is absent."
+    )
+    immediate_note = (
+        "Record crop stage and symptoms with photos; check recent irrigation, rainfall, "
+        "and drainage. Seek local advice if symptoms spread."
+        if has_explicit_immediate
+        else "Document symptoms and crop stage, photograph affected plants, and inspect "
+        "nearby rows. Check recent irrigation, rainfall, drainage, and spray history. "
+        "Avoid moving suspect wet foliage; contact a local adviser if symptoms spread."
+    )
+    if disease_context:
+        immediate_note += (
+            " Mark affected plants and revisit them during scheduled follow-up checks."
+        )
+    treatment_note = (
+        "Follow registered labels and local guidance; rates and intervals are not inferred. "
+        "Check root-zone moisture, and base soil amendments on representative tests."
+        if has_explicit_treatment
+        else "Check fertilizer, soil amendments, irrigation, and crop-protection decisions "
+        "against local guidance, soil tests, and registered labels. Do not infer a rate, "
+        "tank mix, re-entry interval, or harvest interval here. Check root-zone moisture "
+        "and drainage before irrigation. Base nutrient or pH amendments on a "
+        "representative soil test, not a model score. Seek agronomic advice before "
+        "applying crop-protection products."
+    )
+    monitoring_note = (
+        "At each review, log symptoms, crop vigor, and moisture. Escalate persistent or "
+        "worsening conditions to a local adviser."
+        if has_explicit_monitoring
+        else "On Day 3, compare photographs and note new symptoms. On Day 7, reassess spread, "
+        "crop vigor, moisture, and response to verified actions. On Day 14, document "
+        "the trend and seek local review if it persists or worsens. Continue sanitation, "
+        "balanced nutrition, suitable spacing, careful irrigation, and crop-appropriate "
+        "rotation; do not assume one intervention has resolved the field problem."
+    )
     immediate_section = _bullets(
         immediate,
         "Inspect affected plants, verify the crop and record symptoms before choosing an intervention.",
@@ -349,12 +419,28 @@ def assemble_markdown_report(
         prevention,
         "Review crop sanitation, irrigation, crop rotation and suitable local varieties.",
     )
+    symptoms_section = _bullets(
+        visual_symptoms,
+        "Specific visual symptoms were not supplied; inspect the crop and verify in the field.",
+    )
+    conditions_section = _bullets(
+        favorable_conditions,
+        "Weather and field conditions were not supplied, so disease-conducive conditions cannot be assessed.",
+    )
+    agent_summary = (
+        f"Supplied context identifies **{causal_agent}** as a possible causal agent; "
+        "verify symptoms and diagnosis locally before targeting it."
+        if causal_agent
+        else "No causal agent is confirmed from the prediction alone."
+    )
 
     markdown = f"""### 1. {REPORT_HEADINGS[0]}
 
 {summary_section}
 
-{risk_description}
+{risk_description} A model score is a screening signal, not proof of infection
+or a treatment response. Compare it with crop stage and field observations;
+repeat uncertain observations and seek local confirmation.
 
 **Validation notes**
 
@@ -362,15 +448,18 @@ def assemble_markdown_report(
 
 ### 2. {REPORT_HEADINGS[1]}
 
-The result should be interpreted in the context of
-crop growth stage, weather, soil conditions and visible
-symptoms. Those factors may not all be represented
-in the available input data.
+{agent_summary} Verify visible symptoms on representative plants before intervention.
 
-A pathogen or agronomic mechanism cannot be confirmed
-from the prediction label alone. If symptoms are severe,
-spreading or inconsistent with the prediction,
-seek a qualified field assessment.
+**Symptoms to check**
+
+{symptoms_section}
+
+**Conditions that can increase risk**
+
+{conditions_section}
+
+Weather, cultivar, crop stage, and field history change risk. Missing evidence
+was not inferred; seek local confirmation before treatment when uncertain.
 
 ### 3. {REPORT_HEADINGS[2]}
 
@@ -386,30 +475,19 @@ seek a qualified field assessment.
 
 {counterfactual_section}
 
-A counterfactual target indicates how a numerical
-rule condition could change. It does not guarantee
-a different machine-learning prediction, prove
-causation or specify fertilizer application rates.
-
-SHAP values describe contributions to the model output,
-not direct agricultural causes.
+{rule_audit_note}
 
 ### 4. {REPORT_HEADINGS[3]}
 
 {immediate_section}
 
-Document the original observations and avoid
-unverified treatment decisions. Where several
-warnings appear together, obtain local expert advice.
+{immediate_note}
 
 ### 5. {REPORT_HEADINGS[4]}
 
 {treatment_section}
 
-Any changes to fertilizer, soil amendments,
-irrigation or crop-protection products must be
-checked against locally applicable guidance,
-soil-test information and registered product labels.
+{treatment_note}
 
 ### 6. {REPORT_HEADINGS[5]}
 
@@ -421,10 +499,7 @@ soil-test information and registered product labels.
 
 {prevention_section}
 
-Review the condition regularly rather than assuming
-that the first intervention has resolved the problem.
-Consult a qualified agronomist or Krishi Vigyan Kendra
-when the condition does not improve.
+{monitoring_note}
 
 ---
 

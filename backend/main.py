@@ -76,11 +76,16 @@ MIN_IMAGE_PROBABILITY_MARGIN = 0.15
 MIN_SATURATED_PIXEL_RATIO = 0.05
 MIN_LEAF_GREEN_FRACTION = 0.10
 MIN_LEAF_EDGE_DENSITY = 0.08
+MIN_LEAF_TEXTURE_FRACTION = 0.45
+MIN_SUPPORTED_CROP_PROBABILITY = 0.25
 SUPPORTED_CROP_PREFIXES = (
     "Corn_(maize)___",
     "Potato___",
     "Tomato___",
 )
+CROP_DOMAIN_EMBEDDING_PATH = REPO_ROOT / "models" / "crop_domain_embedding.onnx"
+CROP_DOMAIN_CLASSIFIER_PATH = REPO_ROOT / "models" / "crop_domain_classifier.joblib"
+CROP_DOMAIN_SCALER_PATH = REPO_ROOT / "models" / "crop_domain_scaler.joblib"
 TARGET_CROPS = {"tomato", "potato", "corn", "maize", "corn (maize)"}
 
 DEFAULT_FEATURE_ORDER: List[str] = [
@@ -119,8 +124,262 @@ DEFAULT_THRESHOLDS: Dict[str, float] = {
     "T_MAX_PATHOGEN": 30.0,
 }
 
+LEAF_DISEASE_CONTEXT: Dict[str, Dict[str, Any]] = {
+    "Tomato___healthy": {
+        "crop": "Tomato",
+        "disease": "Healthy",
+        "causal_agent": "No disease agent was identified by image screening; healthy appearance does not rule out latent infection.",
+        "visual_symptoms": [
+            "No obvious lesions are visible in the submitted image.",
+            "A single image cannot rule out symptoms elsewhere in the crop.",
+        ],
+        "favorable_conditions": [
+            "Disease risk cannot be inferred from a healthy-looking leaf image alone.",
+            "Weather, crop stage, cultivar, and field history still affect risk.",
+        ],
+        "immediate_actions": [
+            "Continue scouting both leaf surfaces across representative plants.",
+            "Record crop stage and revisit the same area during routine monitoring.",
+        ],
+        "treatment_protocol": [
+            "No disease-specific pesticide is indicated by this healthy classification.",
+            "Base irrigation and nutrient changes on field conditions and soil-test advice.",
+        ],
+        "preventive_practices": [
+            "Use clean tools, balanced nutrition, suitable spacing, and careful irrigation.",
+            "Manage volunteer tomato plants and crop residues using local guidance.",
+        ],
+    },
+    "Tomato___Early_blight": {
+        "crop": "Tomato",
+        "disease": "Early Blight",
+        "causal_agent": "Often associated with Alternaria solani and related Alternaria species; confirm locally when symptoms are unclear.",
+        "visual_symptoms": [
+            "Brown leaf spots may show concentric target-like rings and yellow margins.",
+            "Older or lower leaves are often affected first.",
+        ],
+        "favorable_conditions": [
+            "Warm conditions and prolonged leaf wetness can favor infection.",
+            "Crop residue, volunteer plants, and stressed foliage can increase local disease pressure.",
+        ],
+        "immediate_actions": [
+            "Inspect several plants and compare lower leaves for ringed brown lesions.",
+            "Photograph affected leaves and improve airflow where practical.",
+            "Avoid handling foliage while wet and seek confirmation if symptoms are spreading.",
+        ],
+        "treatment_protocol": [
+            "Confirm the diagnosis before choosing a locally registered tomato fungicide.",
+            "Follow label directions for crop use, protective equipment, re-entry, and harvest intervals.",
+            "Do not infer a rate or spray schedule from this image result.",
+        ],
+        "preventive_practices": [
+            "Rotate crops and manage infected residues and volunteer hosts.",
+            "Prefer soil-level irrigation and allow foliage to dry between wet periods.",
+            "Maintain suitable spacing and scout lower leaves regularly.",
+        ],
+    },
+    "Tomato___Late_blight": {
+        "crop": "Tomato",
+        "disease": "Late Blight",
+        "causal_agent": "The oomycete Phytophthora infestans is associated with late blight; field confirmation is important.",
+        "visual_symptoms": [
+            "Dark, irregular or water-soaked lesions can enlarge rapidly.",
+            "Pale growth may appear near lesion margins during humid periods.",
+            "Check stems and nearby plants for spreading dark damage.",
+        ],
+        "favorable_conditions": [
+            "Cool to mild temperatures, high humidity, and prolonged leaf wetness can favor disease.",
+            "Wind-driven rain and infected nearby hosts can contribute to spread.",
+        ],
+        "immediate_actions": [
+            "Scout promptly and seek local confirmation because late blight can spread quickly.",
+            "Avoid moving wet foliage or plant material from affected to clean areas.",
+            "Mark affected areas and review recent weather and irrigation.",
+        ],
+        "treatment_protocol": [
+            "Use only locally registered late-blight options after confirming the diagnosis.",
+            "Follow label and local resistance-management guidance, protective equipment, and harvest intervals.",
+            "Do not use this image result to infer a product rate or spray schedule.",
+        ],
+        "preventive_practices": [
+            "Use clean planting material and locally recommended resistant varieties where available.",
+            "Manage volunteer plants and infected residues using local extension advice.",
+            "Improve airflow and avoid practices that prolong leaf wetness.",
+        ],
+    },
+    "Potato___healthy": {
+        "crop": "Potato",
+        "disease": "Healthy",
+        "causal_agent": "No disease agent was identified by image screening; continue field scouting.",
+        "visual_symptoms": [
+            "No obvious lesions or abnormal discoloration are visible in the submitted image.",
+            "A single image does not establish that the wider crop is disease-free.",
+        ],
+        "favorable_conditions": [
+            "Disease risk cannot be inferred from a healthy-looking leaf image alone.",
+            "Weather, cultivar, crop stage, and field history still affect risk.",
+        ],
+        "immediate_actions": [
+            "Continue scouting upper and lower leaves across representative plants.",
+            "Record crop stage and revisit the same area during routine monitoring.",
+        ],
+        "treatment_protocol": [
+            "No disease-specific pesticide is indicated by this healthy classification.",
+            "Use soil-test and crop-stage guidance for nutrient or irrigation adjustments.",
+        ],
+        "preventive_practices": [
+            "Use healthy seed tubers and manage volunteers and residues appropriately.",
+            "Maintain suitable spacing, balanced nutrition, and careful irrigation.",
+        ],
+    },
+    "Potato___Early_blight": {
+        "crop": "Potato",
+        "disease": "Early Blight",
+        "causal_agent": "Often associated with Alternaria solani and related Alternaria species; verify the diagnosis locally.",
+        "visual_symptoms": [
+            "Brown lesions with concentric rings often appear first on older leaves.",
+            "Yellowing around spots and gradual loss of affected foliage may occur.",
+        ],
+        "favorable_conditions": [
+            "Warm weather, repeated leaf wetness, and stressed or aging foliage may favor disease.",
+            "Infected residues and volunteer potatoes can maintain local inoculum.",
+        ],
+        "immediate_actions": [
+            "Inspect several plants and compare lesions with local extension guidance.",
+            "Photograph affected areas and review irrigation and drainage.",
+            "Avoid moving wet, suspect foliage through the field.",
+        ],
+        "treatment_protocol": [
+            "Confirm early blight before choosing a locally registered potato fungicide.",
+            "Follow the label for crop use, authorized dosage, protective equipment, and harvest interval.",
+            "Ask a qualified adviser to review resistance-management instructions.",
+        ],
+        "preventive_practices": [
+            "Rotate crops and manage infected residues and volunteer potatoes.",
+            "Use healthy seed tubers and maintain balanced crop nutrition.",
+            "Limit prolonged leaf wetness and scout lower foliage regularly.",
+        ],
+    },
+    "Potato___Late_blight": {
+        "crop": "Potato",
+        "disease": "Late Blight",
+        "causal_agent": "The oomycete Phytophthora infestans is associated with late blight; confirm promptly with local expertise.",
+        "visual_symptoms": [
+            "Dark, water-soaked or irregular patches may expand quickly.",
+            "Pale lesion margins or stem symptoms may be visible during humid weather.",
+            "Inspect nearby plants and the lower canopy for additional damage.",
+        ],
+        "favorable_conditions": [
+            "Cool to mild temperatures, high humidity, and extended leaf wetness favor outbreaks.",
+            "Rain splash, wind, and infected volunteer potatoes can contribute to spread.",
+        ],
+        "immediate_actions": [
+            "Seek prompt field confirmation and mark affected areas for follow-up.",
+            "Avoid moving wet foliage, tools, or suspect plant material into clean areas.",
+            "Review recent rainfall, irrigation, and local disease alerts.",
+        ],
+        "treatment_protocol": [
+            "Select locally registered late-blight products only after diagnosis is confirmed.",
+            "Follow label directions and local resistance-management guidance exactly.",
+            "Do not infer an application rate or timing from an image prediction.",
+        ],
+        "preventive_practices": [
+            "Plant healthy seed tubers and manage volunteers and residues appropriately.",
+            "Use locally recommended resistant varieties and maintain canopy airflow.",
+            "Avoid irrigation practices that extend leaf wetness.",
+        ],
+    },
+    "Corn_(maize)___healthy": {
+        "crop": "Corn",
+        "disease": "Healthy",
+        "causal_agent": "No disease agent was identified by image screening; continue routine crop scouting.",
+        "visual_symptoms": [
+            "No obvious rust pustules, streaks, or lesions are visible in the submitted image.",
+            "One image cannot clear the wider field of disease.",
+        ],
+        "favorable_conditions": [
+            "Disease risk cannot be determined from the healthy-looking leaf image alone.",
+            "Weather, hybrid susceptibility, crop stage, and field history may change risk.",
+        ],
+        "immediate_actions": [
+            "Scout representative plants and inspect both sides of leaves.",
+            "Record crop stage and revisit during the next monitoring round.",
+        ],
+        "treatment_protocol": [
+            "No disease-specific pesticide is indicated by this healthy classification.",
+            "Base nutrition and irrigation decisions on crop needs and local soil-test advice.",
+        ],
+        "preventive_practices": [
+            "Use locally adapted hybrids and manage volunteer maize and residues appropriately.",
+            "Maintain balanced nutrition, suitable plant density, and regular field scouting.",
+        ],
+    },
+    "Corn_(maize)___Common_rust_": {
+        "crop": "Corn",
+        "disease": "Common Rust",
+        "causal_agent": "Puccinia sorghi is the fungus associated with common rust of corn; verify symptoms in the field.",
+        "visual_symptoms": [
+            "Small raised reddish-brown pustules may occur on both leaf surfaces.",
+            "Pustules can become more numerous and merge as disease develops.",
+        ],
+        "favorable_conditions": [
+            "Moderate temperatures, high humidity, and leaf wetness can favor infection.",
+            "Susceptible hybrids and nearby infected maize may increase local pressure.",
+        ],
+        "immediate_actions": [
+            "Inspect several leaves and distinguish raised pustules from other spots.",
+            "Record spread and crop stage, and check local rust advisories.",
+            "Consult an agronomist if symptoms increase before considering treatment.",
+        ],
+        "treatment_protocol": [
+            "Use a fungicide only when registered for corn and justified by field risk.",
+            "Follow label directions, resistance-management advice, protective equipment, and harvest intervals.",
+            "Do not use the image classification as a dosage instruction.",
+        ],
+        "preventive_practices": [
+            "Choose locally recommended resistant hybrids where available.",
+            "Manage volunteer maize and residues according to local extension advice.",
+            "Scout leaves regularly, especially during humid weather.",
+        ],
+    },
+    "Corn_(maize)___Northern_Leaf_Blight": {
+        "crop": "Corn",
+        "disease": "Northern Leaf Blight",
+        "causal_agent": "Exserohilum turcicum is associated with northern corn leaf blight; seek confirmation when uncertain.",
+        "visual_symptoms": [
+            "Long, elliptical or cigar-shaped grey-green lesions can turn tan or brown.",
+            "Lesions may join and dry larger portions of leaves as disease progresses.",
+        ],
+        "favorable_conditions": [
+            "Warm, humid weather and extended dew or leaf wetness can favor infection.",
+            "Infected residue and susceptible hybrids can maintain disease pressure.",
+        ],
+        "immediate_actions": [
+            "Inspect representative plants and record lesion length and affected canopy area.",
+            "Check local alerts and seek field confirmation if symptoms are widespread.",
+            "Avoid moving infected residue between fields on equipment.",
+        ],
+        "treatment_protocol": [
+            "Consider crop-protection options only after confirmation and local risk assessment.",
+            "Use products registered for corn and follow label and resistance-management directions.",
+            "Do not infer dosage or economic benefit from an image prediction.",
+        ],
+        "preventive_practices": [
+            "Use locally adapted resistant hybrids and rotate crops where practical.",
+            "Manage infected residues based on local agronomic guidance.",
+            "Maintain balanced fertility and scout during warm, humid periods.",
+        ],
+    },
+}
+
 _gradcam_lock = Lock()
 _gradcam_service = None
+_crop_domain_lock = Lock()
+_crop_domain_session = None
+_crop_domain_classifier = None
+_crop_domain_scaler = None
+_crop_domain_input_name = None
+_crop_domain_output_name = None
 
 
 def _load_class_names(path_str: Optional[str]) -> Optional[List[str]]:
@@ -411,6 +670,96 @@ def _has_supported_leaf_structure(batch: np.ndarray) -> bool:
     return foliage_pixels and structurally_leaf_like
 
 
+def _has_natural_leaf_texture(batch: np.ndarray) -> bool:
+    """Reject flat artwork by requiring natural variation inside green areas."""
+    rgb = np.clip((batch[0] + 1.0) * 127.5, 0, 255)
+    red = rgb[:, :, 0]
+    green = rgb[:, :, 1]
+    blue = rgb[:, :, 2]
+    green_pixels = (
+        (green >= 35)
+        & (green > red * 1.05)
+        & (green > blue * 1.02)
+    )
+    gray = 0.299 * red + 0.587 * green + 0.114 * blue
+
+    horizontal_pairs = green_pixels[:, :-1] & green_pixels[:, 1:]
+    vertical_pairs = green_pixels[:-1, :] & green_pixels[1:, :]
+    differences = np.concatenate(
+        (
+            np.abs(np.diff(gray, axis=1))[horizontal_pairs],
+            np.abs(np.diff(gray, axis=0))[vertical_pairs],
+        )
+    )
+    if differences.size == 0:
+        return False
+
+    natural_variation = (differences >= 1.0) & (differences <= 15.0)
+    return float(np.mean(natural_variation)) >= MIN_LEAF_TEXTURE_FRACTION
+
+
+def _is_supported_crop_domain(batch: np.ndarray) -> bool:
+    """Verify the image embedding belongs to tomato, potato, or corn leaves."""
+    global _crop_domain_session
+    global _crop_domain_classifier
+    global _crop_domain_scaler
+    global _crop_domain_input_name
+    global _crop_domain_output_name
+
+    with _crop_domain_lock:
+        if _crop_domain_session is None:
+            required_paths = (
+                CROP_DOMAIN_EMBEDDING_PATH,
+                CROP_DOMAIN_CLASSIFIER_PATH,
+                CROP_DOMAIN_SCALER_PATH,
+            )
+            missing_paths = [path for path in required_paths if not path.is_file()]
+            if missing_paths:
+                missing = ", ".join(str(path) for path in missing_paths)
+                raise FileNotFoundError(
+                    f"Supported-crop verification artifacts are missing: {missing}"
+                )
+
+            import onnxruntime as ort
+
+            options = ort.SessionOptions()
+            options.intra_op_num_threads = 1
+            options.inter_op_num_threads = 1
+            session = ort.InferenceSession(
+                str(CROP_DOMAIN_EMBEDDING_PATH),
+                sess_options=options,
+                providers=["CPUExecutionProvider"],
+            )
+            classifier = joblib.load(CROP_DOMAIN_CLASSIFIER_PATH)
+            scaler = joblib.load(CROP_DOMAIN_SCALER_PATH)
+            classes = np.asarray(getattr(classifier, "classes_", []))
+            if not np.any(classes == 1):
+                raise ValueError(
+                    "Supported-crop verifier is missing its supported class."
+                )
+
+            _crop_domain_session = session
+            _crop_domain_classifier = classifier
+            _crop_domain_scaler = scaler
+            _crop_domain_input_name = session.get_inputs()[0].name
+            _crop_domain_output_name = session.get_outputs()[0].name
+
+        embedding = _crop_domain_session.run(
+            [_crop_domain_output_name],
+            {_crop_domain_input_name: batch.astype(np.float32)},
+        )[0]
+        scaled = _crop_domain_scaler.transform(
+            np.asarray(embedding, dtype=np.float32).reshape(1, -1)
+        )
+        probabilities = _crop_domain_classifier.predict_proba(scaled)[0]
+        classes = np.asarray(_crop_domain_classifier.classes_)
+        supported_index = int(np.flatnonzero(classes == 1)[0])
+        return (
+            float(probabilities[supported_index])
+            >= MIN_SUPPORTED_CROP_PROBABILITY
+        )
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     app.state.shap_explainer = None
@@ -641,9 +990,15 @@ def _build_markdown_report(
             report_source=f"deterministic_fallback ({type(exc).__name__})",
         )
 
-    notes = [*warnings, *(anomalies or [])]
+    notes = list(
+        dict.fromkeys(
+            str(note).strip()
+            for note in [*warnings, *(anomalies or [])]
+            if note is not None and str(note).strip() and str(note) not in report
+        )
+    )[:3]
     if notes:
-        bullet_lines = "\n".join(f"- {note}" for note in notes)
+        bullet_lines = "\n".join(f"- {note[:160]}" for note in notes)
         report += f"\n\n### Sensor Validation & Anomaly Notes\n{bullet_lines}"
     return report
 
@@ -841,10 +1196,7 @@ async def diagnose_image(
         ) from exc
     batched_nhwc, rgb_img = _preprocess_leaf_224(raw_bytes)
 
-    image_model = _get_or_init_image_model(request)
     class_names = getattr(request.app.state, "image_class_names", None)
-    if image_model is None:
-        raise HTTPException(status_code=503, detail="Image model not loaded")
     model_version = getattr(request.app.state, "image_model_version", "best_agri_finetuned.onnx")
     threshold = float(getattr(request.app.state, "confidence_threshold", MIN_IMAGE_CONFIDENCE))
 
@@ -856,8 +1208,8 @@ async def diagnose_image(
             is_low_confidence=True,
             model_version=model_version,
             message=(
-                "This image does not look like a supported leaf photo. "
-                "Upload a clear leaf image of tomato, potato, or corn."
+                "Only real leaf photos of tomato, potato, or corn are supported. "
+                "This model is not trained for other images or crops."
             ),
             classification_status="unsupported",
             gradcam_available=False,
@@ -873,15 +1225,65 @@ async def diagnose_image(
             is_low_confidence=True,
             model_version=model_version,
             message=(
-                "The image does not show enough clear leaf structure, foliage, or "
-                "colour detail. Upload a close-up photograph of one tomato, potato, "
-                "or corn leaf."
+                "Only clear, real leaf photos of tomato, potato, or corn are supported. "
+                "Upload a close-up photo of one leaf; logos, screenshots, and other "
+                "images are not supported."
             ),
             classification_status="unsupported",
             gradcam_available=False,
             gradcam=None,
             gradcam_message="Heatmap unavailable for unsupported images.",
         )
+    if not _has_natural_leaf_texture(batched_nhwc):
+        return ImageDiagnosisResponse(
+            prediction="Unsupported image",
+            confidence=0.0,
+            probabilities={},
+            is_low_confidence=True,
+            model_version=model_version,
+            message=(
+                "This looks like a graphic or non-leaf image, not a real leaf photo. "
+                "Upload a clear, close-up photo of a tomato, potato, or corn leaf."
+            ),
+            classification_status="unsupported",
+            gradcam_available=False,
+            gradcam=None,
+            gradcam_message="Heatmap unavailable for unsupported images.",
+        )
+    try:
+        is_supported_crop = await asyncio.to_thread(
+            _is_supported_crop_domain,
+            batched_nhwc,
+        )
+    except (FileNotFoundError, ImportError, OSError, RuntimeError, ValueError) as exc:
+        logger.exception("Supported-crop verification failed: %s", exc)
+        raise HTTPException(
+            status_code=503,
+            detail="Supported-crop verification is unavailable.",
+        ) from exc
+
+    if not is_supported_crop:
+        return ImageDiagnosisResponse(
+            prediction="Unsupported crop",
+            confidence=0.0,
+            probabilities={},
+            is_low_confidence=True,
+            model_version=model_version,
+            message=(
+                "I could not confirm this as a tomato, potato, or corn leaf. "
+                "The model is not trained for other crops or images. Upload a "
+                "clear, close-up photo of one supported leaf."
+            ),
+            classification_status="unsupported",
+            gradcam_available=False,
+            gradcam=None,
+            gradcam_message="Heatmap unavailable for unsupported crops.",
+        )
+
+    image_model = _get_or_init_image_model(request)
+    if image_model is None:
+        raise HTTPException(status_code=503, detail="Image model not loaded")
+
     try:
         top_label, top_conf, probabilities = await asyncio.to_thread(
             _run_leaf_classifier,
@@ -948,6 +1350,7 @@ async def diagnose_image(
             "status": "TRUE" if classification_status == "diseased" else "FALSE",
         }
     ]
+    disease_context = LEAF_DISEASE_CONTEXT.get(top_label, {})
     contract = {
         "prediction": top_label,
         "prediction_type": "image_classification",
@@ -955,6 +1358,22 @@ async def diagnose_image(
         "probabilities": probabilities,
         "classification_status": classification_status,
         "model_version": model_version,
+        "crop": disease_context.get("crop"),
+        "crop_metadata": {
+            "crop": disease_context.get("crop"),
+            "condition": disease_context.get("disease", top_label),
+        },
+        "disease_context": disease_context,
+        "action_plan": {
+            "immediate_actions": disease_context.get("immediate_actions", []),
+            "treatment_and_soil": disease_context.get("treatment_protocol", []),
+            "monitoring_schedule": [
+                "Day 3: Photograph the same plants and record any new or changing symptoms.",
+                "Day 7: Recheck spread, crop vigor, and response to verified actions.",
+                "Day 14: Record the trend and seek local review if symptoms persist or worsen.",
+            ],
+            "prevention_tips": disease_context.get("preventive_practices", []),
+        },
         "truth_table_flags": truth_flags,
         "shap_drivers": [],
         "counterfactuals": [],
@@ -1032,6 +1451,7 @@ async def diagnose_image(
         gradcam=gradcam_result,
         gradcam_message=gradcam_message,
         markdown_metrics=markdown_report,
+        markdown_report=markdown_report,
     )
 
 
@@ -1125,11 +1545,39 @@ def diagnose(
         contract = {
             "prediction": prediction,
             "prediction_type": getattr(request.app.state, "prediction_type", "diagnosis"),
+            "crop": requested_crop,
+            "crop_metadata": {
+                "crop": requested_crop or "Not supplied",
+                "diagnosis_type": getattr(
+                    request.app.state, "prediction_type", "diagnosis"
+                ),
+            },
+            "input_payload": sanitized_payload.model_dump(),
             "probabilities": probabilities,
             "truth_table_flags": serialized_flags,
             "shap_drivers": serialized_drivers,
             "counterfactuals": [],
             "warnings": all_warnings,
+            "action_plan": {
+                "immediate_actions": [
+                    "Verify notable sensor readings with a representative field check before changing irrigation or inputs.",
+                    "Review TRUE, FALSE, and UNKNOWN rule flags alongside crop stage and local conditions.",
+                ],
+                "treatment_and_soil": [
+                    "Base nutrient or pH correction on a representative soil test and locally calibrated crop advice.",
+                    "Check soil moisture and drainage before irrigation; avoid adding water to saturated soil.",
+                    "Use crop-protection products only after confirmation and label review.",
+                ],
+                "monitoring_schedule": [
+                    "Day 3: Recheck sensor readings and inspect the same field area.",
+                    "Day 7: Compare trends and verify whether any field action changed the measured condition.",
+                    "Day 14: Record the outcome and obtain local advice if risk remains or worsens.",
+                ],
+                "prevention_tips": [
+                    "Maintain calibrated sensors, balanced crop nutrition, suitable irrigation, and routine scouting.",
+                    "Use crop rotation and sanitation practices suited to the crop and local guidance.",
+                ],
+            },
         }
         markdown_report = _build_markdown_report(contract, validation_warnings, anomaly_flags)
 
@@ -1152,6 +1600,7 @@ def diagnose(
             prediction=prediction,
             probabilities=probabilities,
             markdown_metrics=markdown_report,
+            markdown_report=markdown_report,
             truth_table_flags=truth_table_flags,
             shap_drivers=shap_drivers,
             shap_available=shap_available,

@@ -70,3 +70,118 @@
     transition-duration: 0.01ms !important;
   }
 }
+
+@page {
+  size: A4;
+  margin: 8mm;
+}
+
+@media print {
+  html,
+  body {
+    background: #fff !important;
+    color: #111 !important;
+    font-size: 10.5pt !important;
+    line-height: 1.4 !important;
+  }
+
+  body * {
+    visibility: hidden !important;
+  }
+
+  [data-print-report],
+  [data-print-report] * {
+    visibility: visible !important;
+  }
+
+  [data-print-report] {
+    position: absolute !important;
+    inset: 0 auto auto 0 !important;
+    width: 100% !important;
+    max-width: none !important;
+    margin: 0 !important;
+    padding: 0 !important;
+    overflow: visible !important;
+    border: 0 !important;
+    background: #fff !important;
+    box-shadow: none !important;
+  }
+
+  [data-print-hide],
+  button,
+  nav {
+    display: none !important;
+  }
+
+  .report-print-header {
+    margin-bottom: 0.4rem !important;
+    padding-bottom: 0.4rem !important;
+  }
+
+  .report-print-header h2 {
+    margin-top: 0.15rem !important;
+    font-size: 16pt !important;
+  }
+
+  .report-content {
+    margin-top: 0.4rem !important;
+    overflow: visible !important;
+    color: #111 !important;
+    font-size: 10.5pt !important;
+    line-height: 1.4 !important;
+  }
+
+  .report-content h1,
+  .report-content h2,
+  .report-content h3,
+  .report-content h4 {
+    break-after: avoid-page;
+    page-break-after: avoid;
+    margin-top: 0.55rem !important;
+    margin-bottom: 0.25rem !important;
+    color: #111 !important;
+  }
+
+  .report-content p,
+  .report-content li {
+    margin-bottom: 0.25rem !important;
+    color: #222 !important;
+    line-height: 1.4 !important;
+  }
+
+  .report-content ul,
+  .report-content ol {
+    margin-bottom: 0.35rem !important;
+    padding-left: 1.1rem !important;
+  }
+
+  .report-content table {
+    width: 100%;
+    border-collapse: collapse;
+    break-inside: avoid-page;
+    page-break-inside: avoid;
+  }
+
+  .report-content thead {
+    display: table-header-group;
+  }
+
+  .report-content tr,
+  .report-content th,
+  .report-content td,
+  .report-content blockquote {
+    break-inside: avoid-page;
+    page-break-inside: avoid;
+  }
+
+  .report-content th,
+  .report-content td {
+    padding: 3px 5px !important;
+    color: #222 !important;
+    font-size: 9.5pt !important;
+  }
+
+  .report-content hr {
+    margin: 0.45rem 0 !important;
+  }
+}

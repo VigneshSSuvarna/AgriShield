@@ -5,9 +5,9 @@ const searchUrl = (platform, keyword) => {
     return `https://www.amazon.in/s?k=${query}`
   }
   if (platform === 'BigHaat') {
-    return `https://www.bighaat.com/search?q=${query}`
+    return `https://www.bighaat.com/search/${query}`
   }
-  return `https://www.kisanshop.in/search?q=${query}`
+  return `https://www.kisanshop.in/search?query=${query}`
 }
 
 const platforms = ['Amazon India', 'BigHaat', 'KisanShop']
@@ -25,6 +25,7 @@ const createProduct = ({
   type,
   packSize,
   keywords,
+  searchKeywords: keywords,
   category,
   links: platforms.map((platform) => ({
     platform,
@@ -230,6 +231,10 @@ export function getMarketProducts({
   const flagsText = Array.isArray(logicFlags)
     ? logicFlags.map((flag) => `${flag.rule || ''} ${flag.status || ''}`).join(' ').toLowerCase()
     : ''
+  const hasSensorContext =
+    Boolean(sensorPrediction) ||
+    (Array.isArray(logicFlags) &&
+      logicFlags.some((flag) => /\bR(?:[1-9]|10)\b/i.test(String(flag.rule || ''))))
 
   let key = null
 
@@ -249,7 +254,11 @@ export function getMarketProducts({
         : 'tomatoHealthy'
   }
 
-  const leafProducts = key ? catalog[key] : catalog.tomatoHealthy
+  const leafProducts = key
+    ? catalog[key]
+    : hasSensorContext
+      ? []
+      : catalog.tomatoHealthy
 
   const soilText = `${sensorText} ${flagsText}`.toLowerCase()
   const soilKeys = new Set()
@@ -262,11 +271,11 @@ export function getMarketProducts({
 
   activeFlags.forEach((flag) => {
     const rule = String(flag.rule || '').toUpperCase()
-    if (rule === 'R1') soilKeys.add('nitrogen')
-    if (rule === 'R2') soilKeys.add('phosphorus')
-    if (rule === 'R3') soilKeys.add('potassium')
-    if (rule === 'R6') soilKeys.add('acidicSoil')
-    if (rule === 'R7') soilKeys.add('alkalineSoil')
+    if (/\bR1\b/.test(rule) || rule.includes('NITROGEN')) soilKeys.add('nitrogen')
+    if (/\bR2\b/.test(rule) || rule.includes('PHOSPHORUS')) soilKeys.add('phosphorus')
+    if (/\bR3\b/.test(rule) || rule.includes('POTASSIUM')) soilKeys.add('potassium')
+    if (/\bR6\b/.test(rule) || rule.includes('ACIDITY')) soilKeys.add('acidicSoil')
+    if (/\bR7\b/.test(rule) || rule.includes('ALKALIN')) soilKeys.add('alkalineSoil')
   })
 
   if (soilText.includes('nitrogen')) soilKeys.add('nitrogen')
@@ -274,6 +283,21 @@ export function getMarketProducts({
   if (soilText.includes('potassium')) soilKeys.add('potassium')
   if (soilText.includes('acidity') || soilText.includes('acidic')) soilKeys.add('acidicSoil')
   if (soilText.includes('alkalin') || soilText.includes('alkali')) soilKeys.add('alkalineSoil')
+  if (
+    /\b(low|acidic)\s*(soil\s*)?pH\b/i.test(soilText)
+    || /\bpH\s*(below|under)\b/i.test(soilText)
+  ) {
+    soilKeys.add('acidicSoil')
+  }
+  if (
+    /\b(high|alkaline)\s*(soil\s*)?pH\b/i.test(soilText)
+    || /\bpH\s*(above|over)\b/i.test(soilText)
+  ) {
+    soilKeys.add('alkalineSoil')
+  }
+  if (hasSensorContext && soilKeys.size === 0) {
+    soilKeys.add('genericSoil')
+  }
 
   const soilProducts = [...soilKeys].flatMap((soilKey) => catalog[soilKey])
   return [...leafProducts, ...soilProducts].filter(

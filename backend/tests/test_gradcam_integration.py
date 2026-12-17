@@ -32,7 +32,12 @@ SAMPLE_HEATMAP = [
 
 @pytest.fixture(autouse=True)
 def _mock_db_and_reset_gradcam():
-    with patch("backend.main.init_db"), patch("backend.main.save_diagnosis_log"):
+    with (
+        patch("backend.main.init_db"),
+        patch("backend.main.save_diagnosis_log"),
+        patch("backend.main._has_natural_leaf_texture", return_value=True),
+        patch("backend.main._is_supported_crop_domain", return_value=True),
+    ):
         backend_main._gradcam_service = None
         yield
         backend_main._gradcam_service = None

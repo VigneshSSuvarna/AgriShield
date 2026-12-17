@@ -7,11 +7,32 @@ export const diseases = [
     modelLabel: 'Tomato___healthy',
     healthy: true,
     cause: 'No disease identified',
+    causal_agent: 'No disease agent was identified by this image screening; healthy appearance does not rule out latent infection.',
     description: 'The tomato leaf shows no identified disease symptoms.',
     symptoms: [
       'Generally green and healthy-looking leaves',
       'No obvious disease spots or lesions',
       'Normal leaf appearance',
+    ],
+    visual_symptoms: [
+      'Generally green, intact foliage without obvious lesions in the submitted image',
+      'A single image cannot rule out early or concealed symptoms elsewhere in the crop',
+    ],
+    favorable_conditions: [
+      'No disease-favorable condition can be inferred from a healthy-looking leaf image alone',
+      'Risk still varies with weather, crop stage, cultivar, and field history',
+    ],
+    immediate_actions: [
+      'Continue scouting both upper and lower leaf surfaces across representative plants',
+      'Record the date and crop stage so later observations can be compared',
+    ],
+    treatment_protocol: [
+      'No disease-specific pesticide is indicated by this healthy classification',
+      'Base irrigation and nutrient changes on field conditions and soil-test guidance',
+    ],
+    preventive_practices: [
+      'Use clean tools, balanced crop nutrition, suitable spacing, and careful irrigation',
+      'Remove volunteer tomato plants and manage crop residues according to local guidance',
     ],
     management: [
       'Continue regular crop monitoring.',
@@ -26,11 +47,36 @@ export const diseases = [
     modelLabel: 'Tomato___Early_blight',
     healthy: false,
     cause: 'Fungal disease associated with Alternaria species',
+    causal_agent: 'Often associated with Alternaria solani and related Alternaria species; confirm locally when symptoms are unclear.',
     description: 'Early Blight is a disease that can cause leaf spots and damage tomato plants.',
     symptoms: [
       'Brown spots, sometimes with concentric rings',
       'Yellowing around affected areas',
       'Older leaves may become damaged first',
+    ],
+    visual_symptoms: [
+      'Brown leaf spots that may show concentric target-like rings',
+      'Yellowing around lesions, often first noticeable on older or lower leaves',
+      'Progressive lesion enlargement or leaf drop should be checked in the field',
+    ],
+    favorable_conditions: [
+      'Warm conditions combined with prolonged leaf wetness can favor infection',
+      'Crop residue, volunteer plants, and stressed or aging foliage may increase local disease pressure',
+    ],
+    immediate_actions: [
+      'Inspect several plants and compare lower leaves for ringed brown lesions',
+      'Photograph affected leaves and avoid handling foliage while it is wet',
+      'Improve airflow and remove heavily affected material where local guidance advises',
+    ],
+    treatment_protocol: [
+      'Confirm the diagnosis before selecting a locally registered tomato fungicide',
+      'Follow the product label for crop registration, protective equipment, re-entry, and pre-harvest intervals',
+      'Avoid unverified mixtures or dosage changes; ask a local agronomist if disease is spreading',
+    ],
+    preventive_practices: [
+      'Use crop rotation and manage infected residues and volunteer hosts',
+      'Prefer drip or soil-level irrigation and allow foliage to dry between wet periods',
+      'Maintain spacing and scout lower leaves regularly',
     ],
     management: [
       'Monitor and identify affected leaves.',
@@ -46,11 +92,36 @@ export const diseases = [
     modelLabel: 'Tomato___Late_blight',
     healthy: false,
     cause: 'Phytophthora infestans',
+    causal_agent: 'The oomycete Phytophthora infestans is associated with late blight; field confirmation is important.',
     description: 'Late Blight is a serious disease that can spread quickly under suitable conditions.',
     symptoms: [
       'Dark, irregular leaf lesions',
       'Water-soaked patches',
       'Rapid damage to affected leaves',
+    ],
+    visual_symptoms: [
+      'Dark, irregular or water-soaked leaf lesions that can enlarge rapidly',
+      'Pale growth may appear near lesion margins during humid periods',
+      'Check stems and nearby plants for spreading dark damage',
+    ],
+    favorable_conditions: [
+      'Cool to mild temperatures, high humidity, and prolonged leaf wetness can favor disease',
+      'Wind-driven rain and infected nearby hosts can contribute to rapid spread',
+    ],
+    immediate_actions: [
+      'Scout the field promptly and seek local confirmation because late blight can spread quickly',
+      'Avoid moving wet foliage or plant material from affected to clean areas',
+      'Mark affected areas and review recent weather and irrigation conditions',
+    ],
+    treatment_protocol: [
+      'Use only locally registered late-blight control options after confirming the diagnosis',
+      'Follow label instructions, resistance-management guidance, protective equipment, and harvest intervals',
+      'Do not rely on this image result for a product rate or spray schedule',
+    ],
+    preventive_practices: [
+      'Use clean seed and locally recommended resistant varieties where available',
+      'Manage volunteer plants and infected residues under local extension advice',
+      'Improve airflow and avoid irrigation practices that prolong leaf wetness',
     ],
     management: [
       'Seek prompt confirmation from an agricultural expert.',
@@ -66,11 +137,32 @@ export const diseases = [
     modelLabel: 'Potato___healthy',
     healthy: true,
     cause: 'No disease identified',
+    causal_agent: 'No disease agent was identified by this image screening; continue field scouting.',
     description: 'The potato leaf shows no identified disease symptoms.',
     symptoms: [
       'Generally healthy-looking leaves',
       'No obvious disease spots',
       'Normal leaf colour and appearance',
+    ],
+    visual_symptoms: [
+      'No obvious lesions or abnormal discoloration are visible in the submitted leaf image',
+      'A single image does not establish that the wider crop is disease-free',
+    ],
+    favorable_conditions: [
+      'No disease-favorable condition can be inferred from a healthy-looking leaf image alone',
+      'Weather, cultivar, crop stage, and field history still affect disease risk',
+    ],
+    immediate_actions: [
+      'Continue scouting upper and lower leaves across representative plants',
+      'Record crop stage and revisit the same area during routine monitoring',
+    ],
+    treatment_protocol: [
+      'No disease-specific pesticide is indicated by this healthy classification',
+      'Use soil-test and crop-stage guidance for any nutrient or irrigation adjustment',
+    ],
+    preventive_practices: [
+      'Use certified healthy seed tubers and manage volunteers and crop residues appropriately',
+      'Maintain suitable spacing, balanced nutrition, and careful irrigation',
     ],
     management: [
       'Continue regular crop monitoring.',
@@ -85,11 +177,35 @@ export const diseases = [
     modelLabel: 'Potato___Early_blight',
     healthy: false,
     cause: 'Fungal disease associated with Alternaria species',
+    causal_agent: 'Often associated with Alternaria solani and related Alternaria species; verify the diagnosis locally.',
     description: 'Early Blight can damage potato foliage and affect plant health.',
     symptoms: [
       'Brown leaf spots with ring-like patterns',
       'Yellowing around lesions',
       'Damage that may begin on older leaves',
+    ],
+    visual_symptoms: [
+      'Brown lesions with concentric rings, often first visible on older leaves',
+      'Yellowing around spots and gradual loss of affected foliage may occur',
+    ],
+    favorable_conditions: [
+      'Warm weather, repeated leaf wetness, and stressed or aging foliage may favor disease',
+      'Infected crop residues and volunteer potatoes can maintain local inoculum',
+    ],
+    immediate_actions: [
+      'Inspect several plants and compare lesions with local extension guidance',
+      'Photograph affected areas and avoid moving wet, suspect foliage through the field',
+      'Review irrigation and drainage before changing water management',
+    ],
+    treatment_protocol: [
+      'Confirm early blight before choosing a locally registered potato fungicide',
+      'Follow the label for crop use, authorized dosage, protective equipment, and harvest interval',
+      'Ask a qualified adviser to review resistance-management and repeat-application instructions',
+    ],
+    preventive_practices: [
+      'Rotate crops and manage infected residues and volunteer potatoes',
+      'Use healthy seed tubers and maintain balanced crop nutrition',
+      'Limit prolonged leaf wetness and scout lower foliage regularly',
     ],
     management: [
       'Monitor the spread of leaf symptoms.',
@@ -105,11 +221,36 @@ export const diseases = [
     modelLabel: 'Potato___Late_blight',
     healthy: false,
     cause: 'Phytophthora infestans',
+    causal_agent: 'The oomycete Phytophthora infestans is associated with late blight; confirm promptly with local expertise.',
     description: 'Late Blight is an important potato disease that can spread rapidly.',
     symptoms: [
       'Dark or water-soaked leaf patches',
       'Rapidly spreading leaf damage',
       'Possible browning of affected foliage',
+    ],
+    visual_symptoms: [
+      'Dark, water-soaked or irregular patches that may expand quickly',
+      'Pale lesion margins or stem symptoms may be visible during humid weather',
+      'Inspect nearby plants and lower canopy for additional damage',
+    ],
+    favorable_conditions: [
+      'Cool to mild temperatures, high humidity, and extended leaf wetness favor outbreaks',
+      'Rain splash, wind, and infected volunteer potatoes can contribute to spread',
+    ],
+    immediate_actions: [
+      'Seek prompt field confirmation and mark affected areas for follow-up',
+      'Avoid moving wet foliage, tools, or suspect plant material into clean areas',
+      'Review recent rainfall, irrigation, and local disease alerts',
+    ],
+    treatment_protocol: [
+      'Select only locally registered late-blight products after diagnosis is confirmed',
+      'Follow label directions and local resistance-management guidance exactly',
+      'Do not infer application rate or timing from an image prediction',
+    ],
+    preventive_practices: [
+      'Plant healthy seed tubers and manage volunteers and infected residues appropriately',
+      'Use locally recommended resistant varieties and maintain canopy airflow',
+      'Avoid irrigation practices that extend leaf wetness',
     ],
     management: [
       'Seek prompt agricultural advice.',
@@ -125,11 +266,32 @@ export const diseases = [
     modelLabel: 'Corn_(maize)___healthy',
     healthy: true,
     cause: 'No disease identified',
+    causal_agent: 'No disease agent was identified by this image screening; continue routine crop scouting.',
     description: 'The corn leaf shows no identified disease symptoms.',
     symptoms: [
       'Generally green and healthy-looking leaves',
       'No obvious rust pustules or disease lesions',
       'Normal leaf appearance',
+    ],
+    visual_symptoms: [
+      'No obvious rust pustules, streaks, or lesions are visible in the submitted image',
+      'Continue checking other leaves and plants because one image cannot clear the field',
+    ],
+    favorable_conditions: [
+      'Disease risk cannot be determined from the healthy-looking leaf image alone',
+      'Weather, hybrid susceptibility, crop stage, and field history may change risk',
+    ],
+    immediate_actions: [
+      'Scout representative plants and inspect both sides of leaves',
+      'Record crop stage and revisit the field during the next monitoring round',
+    ],
+    treatment_protocol: [
+      'No disease-specific pesticide is indicated by this healthy classification',
+      'Base nutrition and irrigation decisions on crop needs and local soil-test advice',
+    ],
+    preventive_practices: [
+      'Use locally adapted hybrids and manage volunteer maize and crop residues appropriately',
+      'Maintain balanced nutrition, suitable plant density, and regular field scouting',
     ],
     management: [
       'Continue regular monitoring.',
@@ -144,11 +306,35 @@ export const diseases = [
     modelLabel: 'Corn_(maize)___Common_rust_',
     healthy: false,
     cause: 'Puccinia sorghi fungus',
+    causal_agent: 'Puccinia sorghi is the fungus associated with common rust of corn; verify symptoms in the field.',
     description: 'Common Rust is a fungal disease that produces rust-coloured pustules on corn leaves.',
     symptoms: [
       'Small reddish-brown pustules',
       'Rust-coloured spots on leaves',
       'Leaf damage in more severe infections',
+    ],
+    visual_symptoms: [
+      'Small raised reddish-brown pustules may occur on both leaf surfaces',
+      'Pustules can become more numerous and merge as disease develops',
+    ],
+    favorable_conditions: [
+      'Moderate temperatures, high humidity, and leaf wetness can favor infection',
+      'Susceptible hybrids and nearby infected maize may increase local pressure',
+    ],
+    immediate_actions: [
+      'Inspect several leaves and distinguish raised pustules from other spots',
+      'Record spread and crop stage; check local rust advisories',
+      'Consult an agronomist if symptoms are increasing before considering treatment',
+    ],
+    treatment_protocol: [
+      'Use a fungicide only when locally registered for corn and justified by field risk',
+      'Follow the label, resistance-management advice, protective equipment, and harvest intervals',
+      'Do not use the image classification as a dosage or spray-timing instruction',
+    ],
+    preventive_practices: [
+      'Choose locally recommended resistant hybrids where available',
+      'Manage volunteer maize and crop residues according to local extension advice',
+      'Scout leaves regularly, especially during humid weather',
     ],
     management: [
       'Monitor the severity of the infection.',
@@ -163,11 +349,35 @@ export const diseases = [
     modelLabel: 'Corn_(maize)___Northern_Leaf_Blight',
     healthy: false,
     cause: 'Exserohilum turcicum fungus',
+    causal_agent: 'Exserohilum turcicum is the fungus associated with northern corn leaf blight; seek confirmation when uncertain.',
     description: 'Northern Leaf Blight causes elongated lesions on corn leaves and can affect crop productivity.',
     symptoms: [
       'Long, grey-green or brown leaf lesions',
       'Cigar-shaped damaged areas',
       'Affected leaves may dry as disease progresses',
+    ],
+    visual_symptoms: [
+      'Long, elliptical or cigar-shaped grey-green lesions that turn tan or brown',
+      'Lesions can join and dry larger portions of leaves as disease progresses',
+    ],
+    favorable_conditions: [
+      'Warm, humid weather and extended dew or leaf wetness can favor infection',
+      'Infected residue and susceptible hybrids can maintain disease pressure',
+    ],
+    immediate_actions: [
+      'Inspect representative plants and record lesion length and affected canopy area',
+      'Check local disease alerts and seek field confirmation if symptoms are widespread',
+      'Avoid moving infected residue between fields on equipment',
+    ],
+    treatment_protocol: [
+      'Consider crop-protection options only after confirmation and local risk assessment',
+      'Use products registered for corn and follow label and resistance-management directions',
+      'Do not infer dosage or economic benefit from an image prediction',
+    ],
+    preventive_practices: [
+      'Use locally adapted resistant hybrids and rotate crops where practical',
+      'Manage infected residues based on local agronomic guidance',
+      'Maintain balanced fertility and scout during warm, humid periods',
     ],
     management: [
       'Monitor affected plants and disease spread.',

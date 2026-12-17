@@ -1,4 +1,4 @@
-import { useEffect, useRef } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { diseases } from '../data/diseases'
 import {
   agronomicDisclaimer,
@@ -26,6 +26,7 @@ function Results({
   isDemo = !prediction,
 }) {
   const imageRef = useRef(null)
+  const [generatedAt] = useState(() => new Date().toISOString())
 
   // Display the uploaded leaf photograph
   useEffect(() => {
@@ -48,6 +49,8 @@ function Results({
   const result = isDemo
     ? demoPrediction
     : prediction || {}
+  const scanTimestamp =
+    result.scan_timestamp || result.created_at || generatedAt
 
   const isUnsupported = Boolean(
     !isDemo && result.classification_status === 'unsupported'
@@ -225,6 +228,15 @@ ${verification}
   const markdown = isDemo
     ? generatedMarkdown
     : (backendMarkdown || generatedMarkdown)
+  const reportMetadata = {
+    scanTimestamp,
+    crop: cropName,
+    inputSummary: image?.name
+      ? `Leaf image: ${image.name}${result.sensor_analysis_available ? ' with sensor readings' : ''}`
+      : result.input_summary || 'Sensor diagnosis',
+    confidence: confidenceText,
+    status,
+  }
 
   const marketProducts = getMarketProducts({
     prediction: result.prediction,
@@ -639,10 +651,6 @@ ${verification}
             {agronomicDisclaimer}
           </p>
 
-          <RetailLocatorCard
-            crop={cropName}
-            predictedLabel={diseaseName}
-          />
         </section>
       )}
 
@@ -676,6 +684,12 @@ ${verification}
           recommendations={recommendations}
         />
       )}
+      {!isDemo && !isUnsupported && (
+        <RetailLocatorCard
+          crop={cropName}
+          predictedLabel={diseaseName}
+        />
+      )}
       {!isDemo && <CounterfactualCard counterfactuals={result?.counterfactuals || []} />}
 
       {/* Interactive truth table component */}
@@ -690,6 +704,7 @@ ${verification}
         <MarkdownReport
           markdown={markdown}
           isDemo={isDemo}
+          reportMetadata={reportMetadata}
         />
       )}
 

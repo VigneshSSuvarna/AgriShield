@@ -1,6 +1,10 @@
 ﻿import { useState } from 'react'
 
-export default function ReportDownloads({ markdown = '', isDemo = false }) {
+export default function ReportDownloads({
+  markdown = '',
+  isDemo = false,
+  reportMetadata = {},
+}) {
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const hasReport = typeof markdown === 'string' && markdown.trim().length > 0
@@ -12,7 +16,19 @@ export default function ReportDownloads({ markdown = '', isDemo = false }) {
 
   function downloadMarkdown() {
     if (!hasReport) return
-    const blob = new Blob([markdown], { type: 'text/markdown;charset=utf-8' })
+    const header = [
+      '# AgriShield Agronomic Diagnosis Report',
+      '',
+      `- Scan timestamp: ${reportMetadata.scanTimestamp || 'Not recorded'}`,
+      `- Crop: ${reportMetadata.crop || 'Not supplied'}`,
+      `- Input: ${reportMetadata.inputSummary || 'Not supplied'}`,
+      `- Confidence: ${reportMetadata.confidence || 'Not available'}`,
+      `- Status: ${reportMetadata.status || (isDemo ? 'Sample' : 'Diagnosis')}`,
+      '',
+      '---',
+      '',
+    ].join('\n')
+    const blob = new Blob([header, markdown], { type: 'text/markdown;charset=utf-8' })
     const url = URL.createObjectURL(blob)
     const link = document.createElement('a')
     link.href = url
@@ -30,18 +46,43 @@ export default function ReportDownloads({ markdown = '', isDemo = false }) {
 
     try {
       const { jsPDF } = await import('jspdf')
-      const pdf = new jsPDF()
+      const pdf = new jsPDF({ orientation: 'portrait', unit: 'mm', format: 'a4' })
       const width = pdf.internal.pageSize.getWidth()
       const height = pdf.internal.pageSize.getHeight()
-      let y = 24
+      let y = 16
 
       pdf.setFillColor(38, 84, 58)
-      pdf.rect(0, 0, width, 9, 'F')
+      pdf.rect(0, 0, width, 7, 'F')
       pdf.setTextColor(38, 84, 58)
       pdf.setFont('helvetica', 'bold')
-      pdf.setFontSize(18)
-      pdf.text('AgriShield Diagnosis Report', 18, 20)
-      y = 31
+      pdf.setFontSize(15)
+      pdf.text('AgriShield Agronomic Diagnosis Report', 14, y)
+      pdf.setFillColor(232, 246, 236)
+      pdf.roundedRect(width - 62, 9, 48, 9, 1.5, 1.5, 'F')
+      pdf.setTextColor(38, 84, 58)
+      pdf.setFontSize(8)
+      pdf.text(
+        reportMetadata.confidence || 'Confidence N/A',
+        width - 38,
+        14.5,
+        { align: 'center' }
+      )
+      y += 5
+
+      pdf.setFont('helvetica', 'normal')
+      pdf.setFontSize(8)
+      pdf.setTextColor(75, 85, 78)
+      const metadataLines = [
+        `Scan: ${reportMetadata.scanTimestamp || 'Not recorded'}`,
+        `Crop: ${reportMetadata.crop || 'Not supplied'} | Input: ${reportMetadata.inputSummary || 'Not supplied'}`,
+        `Confidence: ${reportMetadata.confidence || 'Not available'} | Status: ${reportMetadata.status || (isDemo ? 'Sample' : 'Diagnosis')}`,
+      ]
+      for (const metadataLine of metadataLines) {
+        const wrappedMetadata = pdf.splitTextToSize(metadataLine, width - 28)
+        pdf.text(wrappedMetadata, 14, y)
+        y += wrappedMetadata.length * 3.5
+      }
+      y += 2
 
       for (const raw of markdown.split(/\r?\n/)) {
         let line = raw.trim()
@@ -75,21 +116,21 @@ export default function ReportDownloads({ markdown = '', isDemo = false }) {
 
         if (!line) continue
 
-        const size = heading ? 12 : 10
+        const size = heading ? 10.5 : 9
         pdf.setFont('helvetica', heading ? 'bold' : 'normal')
         pdf.setFontSize(size)
         pdf.setTextColor(35, 45, 40)
 
-        const wrapped = pdf.splitTextToSize(line, 174)
+        const wrapped = pdf.splitTextToSize(line, width - 28)
         for (const text of wrapped) {
-          if (y > height - 22) {
+          if (y > height - 12) {
             pdf.addPage()
-            y = 22
+            y = 12
           }
-          pdf.text(text, 18, y)
-          y += heading ? 6.5 : 5.5
+          pdf.text(text, 14, y)
+          y += heading ? 4.8 : 4.1
         }
-        y += heading ? 3 : 1
+        y += heading ? 1.5 : 0.5
       }
 
       const totalPages = pdf.getNumberOfPages()
@@ -98,7 +139,7 @@ export default function ReportDownloads({ markdown = '', isDemo = false }) {
         pdf.setFont('helvetica', 'normal')
         pdf.setFontSize(8.5)
         pdf.setTextColor(110, 120, 115)
-        pdf.text(`Page ${page} of ${totalPages}`, width - 18, height - 10, {
+        pdf.text(`Page ${page} of ${totalPages}`, width - 14, height - 7, {
           align: 'right',
         })
       }
@@ -113,8 +154,16 @@ export default function ReportDownloads({ markdown = '', isDemo = false }) {
   }
 
   return (
-    <div className="mt-5">
+    <div className="report-download-controls mt-5" data-print-hide>
       <div className="flex flex-wrap gap-3">
+        <button
+          type="button"
+          disabled={!hasReport}
+          onClick={() => window.print()}
+          className="rounded-md border border-rule-strong bg-paper px-4 py-2.5 text-sm font-semibold text-ink hover:bg-paper-alt disabled:opacity-50"
+        >
+          Print / Save PDF
+        </button>
         <button
           type="button"
           disabled={!hasReport}
