@@ -85,6 +85,7 @@ class DiagnosisOutput(BaseModel):
     prediction: str
     probabilities: Dict[str, float]
     markdown_metrics: str
+    markdown_report: str = ""
     truth_table_flags: List[TruthTableFlag] = Field(default_factory=list)
     shap_drivers: List[ShapDriver] = Field(default_factory=list)
     shap_available: bool = False
@@ -119,6 +120,7 @@ class ImageDiagnosisResponse(BaseModel):
     gradcam: Optional[GradCAMResponse] = None
     gradcam_message: Optional[str] = None
     markdown_metrics: str = ""
+    markdown_report: str = ""
 
 
 class DiagnosisHistoryItem(BaseModel):

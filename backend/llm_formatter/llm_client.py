@@ -3,6 +3,7 @@
 import json
 import logging
 import os
+import re
 import time
 from pathlib import Path
 from typing import Any, Dict, Optional, Tuple
@@ -40,6 +41,8 @@ load_dotenv(BACKEND_DIR / ".env", override=True)
 _CLIENT: Optional[OpenAI] = None
 _CLIENT_KEY: Optional[Tuple[str, str, float]] = None
 LAST_REPORT_SOURCE: str = "deterministic_fallback"
+MIN_REPORT_WORDS = 450
+MAX_REPORT_WORDS = 650
 
 
 def _get_api_key() -> str:
@@ -160,11 +163,36 @@ def _fallback_shap_bullets(
 
 
 def _complete_report(markdown: str) -> bool:
-    """Reject empty or truncated six-section LLM responses."""
+    """Reject empty, truncated, or undersized six-section LLM responses."""
     if not isinstance(markdown, str) or not markdown.strip():
         return False
 
-    return all(heading in markdown for heading in REPORT_HEADINGS)
+    markers = [
+        f"### {index}. {heading}"
+        for index, heading in enumerate(REPORT_HEADINGS, start=1)
+    ]
+    positions = [markdown.find(marker) for marker in markers]
+    if any(position < 0 for position in positions):
+        return False
+    if positions != sorted(positions) or any(
+        markdown.count(marker) != 1 for marker in markers
+    ):
+        return False
+
+    word_count = len(re.findall(r"\b[\w]+(?:['’-][\w]+)*\b", markdown))
+    if not MIN_REPORT_WORDS <= word_count <= MAX_REPORT_WORDS - 10:
+        return False
+
+    for index, start in enumerate(positions):
+        end = positions[index + 1] if index + 1 < len(positions) else len(markdown)
+        section_words = re.findall(
+            r"\b[\w]+(?:['’-][\w]+)*\b",
+            markdown[start:end],
+        )
+        if len(section_words) < 20:
+            return False
+
+    return True
 
 
 def _fallback_report(
@@ -207,12 +235,13 @@ def format_diagnosis_markdown(
             max_tokens = int(os.getenv("LLM_MAX_TOKENS", "1400"))
         except ValueError:
             max_tokens = 1400
+        max_tokens = min(1400, max(1200, max_tokens))
 
         response = client.chat.completions.create(
             model=model,
             messages=messages,
             temperature=0.0,
-            max_tokens=max(100, max_tokens),
+            max_tokens=max_tokens,
         )
 
         choices = getattr(response, "choices", None) or []

@@ -9,7 +9,7 @@ import numpy as np
 from PIL import Image, ImageDraw
 import pytest
 
-from backend.main import MAX_IMAGE_BYTES, app
+from backend.main import MAX_IMAGE_BYTES, _has_natural_leaf_texture, app
 
 
 VALID_PAYLOAD = {
@@ -48,13 +48,20 @@ IMAGE_CLASS_NAMES = [
 @pytest.fixture(autouse=True)
 def _mock_db_calls():
     """Prevent unit tests from opening live PostgreSQL connections on startup or logging."""
-    with patch("backend.main.init_db"), patch("backend.main.save_diagnosis_log"):
+    with (
+        patch("backend.main.init_db"),
+        patch("backend.main.save_diagnosis_log"),
+        patch("backend.main._is_supported_crop_domain", return_value=True),
+        patch("backend.main._has_natural_leaf_texture", return_value=True),
+    ):
         yield
 
 
 def _make_png_bytes(size=(64, 64), color=(40, 120, 40)) -> bytes:
-    buf = io.BytesIO()
-    image = Image.new("RGB", size, color)
+    rng = np.random.default_rng(42)
+    pixels = np.full((size[1], size[0], 3), color, dtype=np.int16)
+    pixels += rng.integers(-10, 11, size=pixels.shape, dtype=np.int16)
+    image = Image.fromarray(np.clip(pixels, 0, 255).astype(np.uint8))
     draw = ImageDraw.Draw(image)
     draw.line((8, 32, 56, 32), fill=(25, 90, 25), width=2)
     for offset in (-16, -8, 8, 16):
@@ -63,8 +70,28 @@ def _make_png_bytes(size=(64, 64), color=(40, 120, 40)) -> bytes:
             fill=(55, 140, 55),
             width=1,
         )
+    buf = io.BytesIO()
     image.save(buf, format="PNG")
     return buf.getvalue()
+
+
+def _make_vector_leaf_logo_png_bytes() -> bytes:
+    image = Image.new("RGB", (224, 224), (242, 239, 231))
+    draw = ImageDraw.Draw(image)
+    draw.line(
+        [(40, 45), (112, 24), (184, 45), (182, 112), (158, 168),
+         (112, 202), (66, 168), (42, 112), (40, 45)],
+        fill=(50, 145, 84),
+        width=14,
+    )
+    draw.ellipse((64, 52, 160, 169), fill=(34, 125, 69))
+    draw.line((112, 58, 112, 174), fill=(245, 244, 235), width=6)
+    for y in range(80, 151, 12):
+        draw.line((112, y, 87, y - 20), fill=(245, 244, 235), width=5)
+        draw.line((112, y, 137, y - 20), fill=(245, 244, 235), width=5)
+    output = io.BytesIO()
+    image.save(output, format="PNG")
+    return output.getvalue()
 
 
 def _make_monochrome_png_bytes() -> bytes:
@@ -256,18 +283,35 @@ def test_diagnose_llm_failure_falls_back_to_200_markdown():
 
     assert response.status_code == 200
     body = response.json()
-    assert "### 1. Executive Diagnosis & Confidence Summary" in body["markdown_metrics"]
-    assert "### 3. Explainable AI & Symbolic Rule Audit" in body["markdown_metrics"]
-    assert "### 3. Explainable AI & Symbolic Rule Audit" in body["markdown_metrics"]
+    report = body["markdown_metrics"]
+    expected_headings = (
+        "### 1. Executive Diagnosis & Confidence Summary",
+        "### 2. Pathogen / Agronomic Mechanism & Risk Assessment",
+        "### 3. Explainable AI (SHAP) & Symbolic Rule Audit (R1–R10)",
+        "### 4. Immediate 48-Hour Field Action Plan",
+        "### 5. Targeted Treatment, Irrigation & Soil Remediation",
+        "### 6. 14-Day Monitoring & Preventive Schedule",
+    )
+    assert all(heading in report for heading in expected_headings)
+    assert 450 <= len(report.split()) <= 650
+    assert body["markdown_report"] == report
 
 
 def test_diagnose_image_valid_png_returns_real_prediction():
     png_bytes = _make_png_bytes()
-    with TestClient(app) as client:
-        response = client.post(
-            "/diagnose-image",
-            files={"file": ("leaf.png", png_bytes, "image/png")},
-        )
+    with patch.dict(
+        "os.environ",
+        {
+            "LLM_API_KEY": "",
+            "OPENROUTER_API_KEY": "",
+            "GROQ_API_KEY": "",
+        },
+    ):
+        with TestClient(app) as client:
+            response = client.post(
+                "/diagnose-image",
+                files={"file": ("leaf.png", png_bytes, "image/png")},
+            )
 
     assert response.status_code == 200
     body = response.json()
@@ -277,6 +321,18 @@ def test_diagnose_image_valid_png_returns_real_prediction():
     assert abs(sum(body["probabilities"].values()) - 1.0) < 0.02
     assert isinstance(body["is_low_confidence"], bool)
     assert body["model_version"] in {"best_agri_finetuned.onnx", "best_agri_finetuned.keras"}
+    report = body["markdown_report"]
+    expected_headings = (
+        "### 1. Executive Diagnosis & Confidence Summary",
+        "### 2. Pathogen / Agronomic Mechanism & Risk Assessment",
+        "### 3. Explainable AI (SHAP) & Symbolic Rule Audit (R1–R10)",
+        "### 4. Immediate 48-Hour Field Action Plan",
+        "### 5. Targeted Treatment, Irrigation & Soil Remediation",
+        "### 6. 14-Day Monitoring & Preventive Schedule",
+    )
+    assert all(heading in report for heading in expected_headings)
+    assert 450 <= len(report.split()) <= 650
+    assert body["markdown_metrics"] == report
 
 
 def test_diagnose_image_rejects_monochrome_non_leaf_before_inference():
@@ -293,6 +349,62 @@ def test_diagnose_image_rejects_monochrome_non_leaf_before_inference():
     body = response.json()
     assert body["classification_status"] == "unsupported"
     assert "tomato, potato, or corn" in body["message"]
+    assert body["probabilities"] == {}
+    model.run.assert_not_called()
+
+
+def test_diagnose_image_rejects_flat_leaf_logo_before_inference():
+    model = _mock_image_model([1 / len(IMAGE_CLASS_NAMES)] * len(IMAGE_CLASS_NAMES))
+    with (
+        patch(
+            "backend.main._has_natural_leaf_texture",
+            side_effect=_has_natural_leaf_texture,
+        ),
+        patch("backend.main._is_supported_crop_domain", return_value=True) as crop_gate,
+        TestClient(app) as client,
+    ):
+        client.app.state.image_model = model
+        client.app.state.image_class_names = IMAGE_CLASS_NAMES
+        response = client.post(
+            "/diagnose-image",
+            files={
+                "file": (
+                    "leaf-logo.png",
+                    _make_vector_leaf_logo_png_bytes(),
+                    "image/png",
+                )
+            },
+        )
+
+    assert response.status_code == 200
+    body = response.json()
+    assert body["classification_status"] == "unsupported"
+    assert "real leaf photo" in body["message"]
+    assert body["probabilities"] == {}
+    crop_gate.assert_not_called()
+    model.run.assert_not_called()
+
+
+def test_diagnose_image_rejects_leaf_from_unsupported_crop_before_inference():
+    model = _mock_image_model([1 / len(IMAGE_CLASS_NAMES)] * len(IMAGE_CLASS_NAMES))
+    with (
+        patch("backend.main._has_natural_leaf_texture", return_value=True),
+        patch("backend.main._is_supported_crop_domain", return_value=False),
+        TestClient(app) as client,
+    ):
+        client.app.state.image_model = model
+        client.app.state.image_class_names = IMAGE_CLASS_NAMES
+        response = client.post(
+            "/diagnose-image",
+            files={
+                "file": ("apple-leaf.png", _make_png_bytes(), "image/png")
+            },
+        )
+
+    assert response.status_code == 200
+    body = response.json()
+    assert body["classification_status"] == "unsupported"
+    assert "could not confirm this as a tomato, potato, or corn leaf" in body["message"]
     assert body["probabilities"] == {}
     model.run.assert_not_called()
 

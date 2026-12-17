@@ -7,7 +7,7 @@ from unittest.mock import patch
 from fastapi.testclient import TestClient
 from PIL import Image
 
-from backend.main import REPO_ROOT, app
+from backend.main import LEAF_DISEASE_CONTEXT, REPO_ROOT, app
 
 
 def _sample_png_bytes() -> bytes:
@@ -49,6 +49,23 @@ def test_health_and_history_endpoints():
             missing = client.get("/history/999999")
             assert missing.status_code == 404
             assert missing.json()["detail"] == "Diagnosis log not found."
+
+
+def test_leaf_context_covers_every_supported_classifier_label():
+    required_fields = {
+        "crop",
+        "disease",
+        "causal_agent",
+        "visual_symptoms",
+        "favorable_conditions",
+        "immediate_actions",
+        "treatment_protocol",
+        "preventive_practices",
+    }
+
+    assert len(LEAF_DISEASE_CONTEXT) == 9
+    for context in LEAF_DISEASE_CONTEXT.values():
+        assert required_fields <= context.keys()
 
 
 def test_delete_history_fails_closed_when_admin_token_is_unconfigured():
@@ -98,6 +115,8 @@ def test_diagnose_and_diagnose_image():
         patch("backend.db.init_db"),
         patch("backend.db.save_diagnosis_log", return_value=saved_row),
         patch("backend.main.format_diagnosis_markdown", return_value=("### Diagnosis Summary", 0.01)),
+        patch("backend.main._has_natural_leaf_texture", return_value=True),
+        patch("backend.main._is_supported_crop_domain", return_value=True),
     ):
         with TestClient(app) as client:
             res = client.post(
@@ -115,6 +134,7 @@ def test_diagnose_and_diagnose_image():
             )
             assert res.status_code == 200
             assert "markdown_metrics" in res.json()
+            assert res.json()["markdown_report"] == res.json()["markdown_metrics"]
 
             sample_img = REPO_ROOT / "frontend" / "public" / "images" / "tomato_early_blight.JPG"
             img_bytes = sample_img.read_bytes() if sample_img.exists() else _sample_png_bytes()
@@ -129,6 +149,7 @@ def test_diagnose_and_diagnose_image():
             assert "probabilities" in img_body
             assert "is_low_confidence" in img_body
             assert "model_version" in img_body
+            assert img_body["markdown_report"] == img_body["markdown_metrics"]
             assert img_body["classification_status"] in {
                 "healthy",
                 "diseased",
