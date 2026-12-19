@@ -1408,9 +1408,10 @@ async def diagnose_image(
 
     enable_gc = os.getenv("ENABLE_GRADCAM", "true").strip().lower() in {"true", "1", "yes"}
     if is_low_confidence:
-        gradcam_message = "Heatmap unavailable for uncertain predictions."
+            gradcam_message = "Heatmap unavailable for uncertain predictions."
     elif not enable_gc:
-        gradcam_message = "Grad-CAM is currently disabled."
+            gradcam_message = "Grad-CAM is currently disabled."
+
     elif image_model is None:
         gradcam_message = "Heatmap unavailable. Disease prediction is still available."
     else:
