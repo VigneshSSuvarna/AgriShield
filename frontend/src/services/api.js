@@ -5,7 +5,7 @@ import { getAuthHeaders, getStoredToken } from '../auth/authStore'
 const rawBaseUrl =
   import.meta.env.VITE_API_URL ||
   import.meta.env.VITE_API_BASE_URL ||
-  'http://127.0.0.1:8000'
+  'https://agrishield-10vm.onrender.com'
 
 export const API_BASE_URL = String(rawBaseUrl).trim().replace(/\/+$/, '')
 
@@ -128,9 +128,10 @@ function formatApiError(error, defaultMessage) {
   }
 
   if (error?.code === 'ECONNABORTED') {
-    return new Error('Prediction timed out after 30 seconds. Please try again.', {
-      cause: error,
-    })
+    return new Error(
+      `Request timed out after ${REQUEST_TIMEOUT_MS / 1000} seconds. Please try again.`,
+      { cause: error }
+    )
   }
 
   return new Error('Unable to connect to the prediction server.', {
