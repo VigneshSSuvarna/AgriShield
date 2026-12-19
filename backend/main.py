@@ -17,8 +17,6 @@ from typing import Any, Dict, List, Optional, Tuple
 from fastapi import Depends, FastAPI, File, Header as _HistoryHeader, HTTPException, Query, Request, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 import joblib
-from pathlib import Path
-from fastapi import FastAPI, File, HTTPException, UploadFile
 import numpy as np
 from PIL import Image
 
@@ -64,14 +62,13 @@ from backend.shap_explainer import compute_shap_drivers
 from backend.xai_rules.ensemble_shap import EnsembleSHAP
 from backend.xai_rules.truth_table import build_truth_table_flags
 
-
-MODEL_PATH = Path("models/best_agri_finetuned.onnx")
-CLASSES_PATH = Path("models/class_names.json")
-
 logger = logging.getLogger(__name__)
 
 BACKEND_DIR = Path(__file__).resolve().parent
 REPO_ROOT = BACKEND_DIR.parent
+
+MODEL_PATH = REPO_ROOT / "models" / "best_agri_finetuned.onnx"
+CLASSES_PATH = REPO_ROOT / "models" / "class_names.json"
 
 MAX_IMAGE_BYTES = 10 * 1024 * 1024
 ALLOWED_IMAGE_EXTENSIONS = {".jpg", ".jpeg", ".png", ".webp"}
@@ -92,6 +89,10 @@ SUPPORTED_CROP_PREFIXES = (
 CROP_DOMAIN_EMBEDDING_PATH = REPO_ROOT / "models" / "crop_domain_embedding.onnx"
 CROP_DOMAIN_CLASSIFIER_PATH = REPO_ROOT / "models" / "crop_domain_classifier.joblib"
 CROP_DOMAIN_SCALER_PATH = REPO_ROOT / "models" / "crop_domain_scaler.joblib"
+STRICT_CROP_DOMAIN_CHECK = (
+    os.getenv("STRICT_CROP_DOMAIN_CHECK", "false").strip().lower()
+    in {"1", "true", "yes"}
+)
 TARGET_CROPS = {"tomato", "potato", "corn", "maize", "corn (maize)"}
 
 DEFAULT_FEATURE_ORDER: List[str] = [
@@ -386,6 +387,19 @@ _crop_domain_classifier = None
 _crop_domain_scaler = None
 _crop_domain_input_name = None
 _crop_domain_output_name = None
+_crop_domain_unavailable_reason: Optional[str] = None
+_crop_domain_logged_missing = False
+
+
+def _crop_domain_artifacts_available() -> bool:
+    return all(
+        path.is_file()
+        for path in (
+            CROP_DOMAIN_EMBEDDING_PATH,
+            CROP_DOMAIN_CLASSIFIER_PATH,
+            CROP_DOMAIN_SCALER_PATH,
+        )
+    )
 
 
 def _load_class_names(path_str: Optional[str]) -> Optional[List[str]]:
@@ -616,19 +630,6 @@ def _run_leaf_classifier(
     return labels[top_idx], float(probs_arr[top_idx]), prob_map
 
 
-def _try_gradcam_base64(rgb_img: Image.Image) -> Optional[str]:
-    try:
-        from backend.xai_rules import gradcam_service
-
-        if hasattr(gradcam_service, "generate_gradcam_base64"):
-            overlay = gradcam_service.generate_gradcam_base64(rgb_img)
-            if isinstance(overlay, str) and overlay.strip():
-                return overlay
-    except Exception:
-        return None
-    return None
-
-
 def _has_leaf_color_signal(batch: np.ndarray) -> bool:
     rgb = np.clip((batch[0] + 1.0) * 127.5, 0, 255)
     channel_max = np.max(rgb, axis=2)
@@ -657,18 +658,13 @@ def _has_supported_leaf_structure(batch: np.ndarray) -> bool:
     )
     green_fraction = float(np.mean(green_pixels))
 
-    gray_variance = float(
-        np.mean(np.var(rgb, axis=2))
-    )
+    gray_variance = float(np.mean(np.var(rgb, axis=2)))
     edge_x = np.abs(np.diff(rgb, axis=1)).mean(axis=2)
     edge_y = np.abs(np.diff(rgb, axis=0)).mean(axis=2)
     edge_strength = np.concatenate((edge_x, edge_y), axis=None)
     edge_density = float(np.mean(edge_strength > 18))
 
-    foliage_pixels = (
-        green_fraction >= MIN_LEAF_GREEN_FRACTION
-        and gray_variance >= 15.0
-    )
+    foliage_pixels = green_fraction >= MIN_LEAF_GREEN_FRACTION and gray_variance >= 15.0
     structurally_leaf_like = (
         edge_density >= MIN_LEAF_EDGE_DENSITY
         or (green_fraction >= 0.20 and gray_variance >= 30.0)
@@ -711,8 +707,13 @@ def _is_supported_crop_domain(batch: np.ndarray) -> bool:
     global _crop_domain_scaler
     global _crop_domain_input_name
     global _crop_domain_output_name
+    global _crop_domain_unavailable_reason
+    global _crop_domain_logged_missing
 
     with _crop_domain_lock:
+        if _crop_domain_unavailable_reason is not None:
+            raise FileNotFoundError(_crop_domain_unavailable_reason)
+
         if _crop_domain_session is None:
             required_paths = (
                 CROP_DOMAIN_EMBEDDING_PATH,
@@ -722,9 +723,12 @@ def _is_supported_crop_domain(batch: np.ndarray) -> bool:
             missing_paths = [path for path in required_paths if not path.is_file()]
             if missing_paths:
                 missing = ", ".join(str(path) for path in missing_paths)
-                raise FileNotFoundError(
-                    f"Supported-crop verification artifacts are missing: {missing}"
-                )
+                reason = f"Supported-crop verification artifacts are missing: {missing}"
+                _crop_domain_unavailable_reason = reason
+                if not _crop_domain_logged_missing:
+                    logger.warning("%s", reason)
+                    _crop_domain_logged_missing = True
+                raise FileNotFoundError(reason)
 
             import onnxruntime as ort
 
@@ -760,10 +764,7 @@ def _is_supported_crop_domain(batch: np.ndarray) -> bool:
         probabilities = _crop_domain_classifier.predict_proba(scaled)[0]
         classes = np.asarray(_crop_domain_classifier.classes_)
         supported_index = int(np.flatnonzero(classes == 1)[0])
-        return (
-            float(probabilities[supported_index])
-            >= MIN_SUPPORTED_CROP_PROBABILITY
-        )
+        return float(probabilities[supported_index]) >= MIN_SUPPORTED_CROP_PROBABILITY
 
 
 @asynccontextmanager
@@ -889,7 +890,8 @@ async def lifespan(app: FastAPI):
         f"image_model_lazy=True "
         f"sensor_model={app.state.model is not None} "
         f"scaler={app.state.scaler is not None} "
-        f"shap_lazy=True"
+        f"shap_lazy=True "
+        f"crop_domain_available={_crop_domain_artifacts_available()}"
     )
     logger.warning(startup_summary)
 
@@ -905,18 +907,6 @@ async def lifespan(app: FastAPI):
         global _gradcam_service
         _gradcam_service = None
     gc.collect()
-
-
-def _to_model_features(payload: DiagnoseRequest) -> Dict[str, float]:
-    return {
-        "nitrogen_mgkg": float(payload.N),
-        "phosphorus_mgkg": float(payload.P),
-        "potassium_mgkg": float(payload.K),
-        "temperature_c": float(payload.Temp),
-        "humidity_pct": float(payload.Humidity),
-        "ph": float(payload.Soil_pH),
-        "rainfall_mm": float(payload.Rainfall),
-    }
 
 
 def _scope_target_crop_probabilities(
@@ -1061,6 +1051,7 @@ def health(request: Request) -> dict:
         "scaler_loaded": getattr(request.app.state, "scaler", None) is not None,
         "shap_loaded": getattr(request.app.state, "shap_explainer", None) is not None,
         "image_model_loaded": getattr(request.app.state, "image_model", None) is not None,
+        "crop_domain_available": _crop_domain_artifacts_available(),
     }
 
 
@@ -1085,14 +1076,19 @@ def auth_register(payload: RegisterRequest, request: Request) -> AuthTokenRespon
     except DuplicateEmailError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
     except Exception as exc:
-        logger.exception("Failed to register user: %s", exc)
-        raise HTTPException(status_code=500, detail="Registration failed.") from exc
+        logger.exception("Failed to create user in database: %s", exc)
+        raise HTTPException(status_code=500, detail=f"Database error: {type(exc).__name__}") from exc
 
-    token = create_access_token(
-        user_id=int(created["id"]),
-        email=str(created["email"]),
-        role=str(created.get("role") or "farmer"),
-    )
+    try:
+        token = create_access_token(
+            user_id=int(created["id"]),
+            email=str(created["email"]),
+            role=str(created.get("role") or "farmer"),
+        )
+    except Exception as exc:
+        logger.exception("Failed to sign access token: %s", exc)
+        raise HTTPException(status_code=500, detail=f"Auth token error: {exc}") from exc
+
     return AuthTokenResponse(
         access_token=token,
         user=UserResponse.model_validate(created),
@@ -1170,14 +1166,10 @@ def _generate_image_gradcam(batch, expected_label, expected_confidence):
         result = _gradcam_service.generate_from_batch(batch)
 
     if result["prediction"] != expected_label:
-        raise RuntimeError(
-            "Grad-CAM and ONNX predictions do not match"
-        )
+        raise RuntimeError("Grad-CAM and ONNX predictions do not match")
 
     if abs(result["confidence"] / 100 - expected_confidence) > 0.01:
-        raise RuntimeError(
-            "Grad-CAM and ONNX confidence scores do not match"
-        )
+        raise RuntimeError("Grad-CAM and ONNX confidence scores do not match")
 
     if not result["heatmap_nonzero"]:
         raise RuntimeError("Grad-CAM returned an empty heatmap")
@@ -1200,7 +1192,7 @@ async def diagnose_image(
         raise HTTPException(
             status_code=400, detail=f"Corrupted or unreadable image file: {exc}"
         ) from exc
-    batched_nhwc, rgb_img = _preprocess_leaf_224(raw_bytes)
+    batched_nhwc, _ = _preprocess_leaf_224(raw_bytes)
 
     class_names = getattr(request.app.state, "image_class_names", None)
     model_version = getattr(request.app.state, "image_model_version", "best_agri_finetuned.onnx")
@@ -1240,6 +1232,7 @@ async def diagnose_image(
             gradcam=None,
             gradcam_message="Heatmap unavailable for unsupported images.",
         )
+
     if not _has_natural_leaf_texture(batched_nhwc):
         return ImageDiagnosisResponse(
             prediction="Unsupported image",
@@ -1256,17 +1249,20 @@ async def diagnose_image(
             gradcam=None,
             gradcam_message="Heatmap unavailable for unsupported images.",
         )
+
     try:
         is_supported_crop = await asyncio.to_thread(
             _is_supported_crop_domain,
             batched_nhwc,
         )
     except (FileNotFoundError, ImportError, OSError, RuntimeError, ValueError) as exc:
-        logger.exception("Supported-crop verification failed: %s", exc)
-        raise HTTPException(
-            status_code=503,
-            detail="Supported-crop verification is unavailable.",
-        ) from exc
+        if STRICT_CROP_DOMAIN_CHECK:
+            logger.exception("Supported-crop verification failed: %s", exc)
+            raise HTTPException(
+                status_code=503,
+                detail="Supported-crop verification is unavailable.",
+            ) from exc
+        is_supported_crop = True
 
     if not is_supported_crop:
         return ImageDiagnosisResponse(
@@ -1679,44 +1675,6 @@ def delete_history(
 
     return {"status": "cleared"}
 
-@app.post("/auth/register", response_model=AuthTokenResponse, status_code=201)
-def auth_register(payload: RegisterRequest, request: Request) -> AuthTokenResponse:
-    if not getattr(request.app.state, "db_ready", False):
-        raise HTTPException(status_code=503, detail="Database unavailable.")
-
-    normalized_email = payload.email.strip().lower()
-    if get_user_by_email(normalized_email) is not None:
-        raise HTTPException(
-            status_code=409,
-            detail="An account with this email already exists.",
-        )
-
-    try:
-        created = create_user(
-            email=normalized_email,
-            password_hash=hash_password(payload.password),
-            full_name=payload.full_name,
-        )
-    except DuplicateEmailError as exc:
-        raise HTTPException(status_code=409, detail=str(exc)) from exc
-    except Exception as exc:
-        logger.exception("Failed to create user in database: %s", exc)
-        raise HTTPException(status_code=500, detail=f"Database error: {type(exc).__name__}") from exc
-
-    try:
-        token = create_access_token(
-            user_id=int(created["id"]),
-            email=str(created["email"]),
-            role=str(created.get("role") or "farmer"),
-        )
-    except Exception as exc:
-        logger.exception("Failed to sign access token: %s", exc)
-        raise HTTPException(status_code=500, detail=f"Auth token error: {exc}") from exc
-
-    return AuthTokenResponse(
-        access_token=token,
-        user=UserResponse.model_validate(created),
-    )
 
 @app.post("/verify-crop")
 async def verify_crop(file: UploadFile = File(...)):
@@ -1729,7 +1687,6 @@ async def verify_crop(file: UploadFile = File(...)):
             detail="Crop verification model artifacts are not loaded on this instance.",
         )
 
-    # Read bytes to validate non-empty upload; swap in your ONNX crop-check helper here.
     raw = await file.read()
     if not raw:
         raise HTTPException(status_code=400, detail="Uploaded image is empty.")
@@ -1738,4 +1695,5 @@ async def verify_crop(file: UploadFile = File(...)):
         "supported": True,
         "filename": file.filename,
         "model_ready": True,
+        "crop_domain_available": _crop_domain_artifacts_available(),
     }
