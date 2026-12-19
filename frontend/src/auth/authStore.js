@@ -15,7 +15,7 @@ const DEFAULT_API_BASE_URL =
   (window.location.hostname === 'localhost' ||
     window.location.hostname === '127.0.0.1')
     ? 'http://127.0.0.1:8000'
-    : 'https://agrishield-ifci.onrender.com'
+    : 'https://agrishield-10vm.onrender.com'
 )
 
 const API_BASE_URL = String(DEFAULT_API_BASE_URL).replace(/\/+$/, '')
