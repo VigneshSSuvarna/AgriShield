@@ -27,6 +27,12 @@ const INITIAL_SENSORS = {
   Rainfall: '',
 }
 
+function formatFileSize(bytes) {
+  if (!Number.isFinite(bytes) || bytes <= 0) return ''
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`
+  return `${(bytes / (1024 * 1024)).toFixed(2)} MB`
+}
+
 function Detection({
   onDetect,
   onCancel,
@@ -59,6 +65,7 @@ function Detection({
     if (!file) return
 
     setFileError('')
+    setSensorError('')
 
     const validTypes = ['image/jpeg', 'image/png']
 
@@ -83,7 +90,7 @@ function Detection({
     }
 
     setPhoto({
-      file: file,
+      file,
       url: URL.createObjectURL(file),
     })
   }
@@ -91,6 +98,7 @@ function Detection({
   function removeImage() {
     setPhoto(null)
     setFileError('')
+    setSensorError('')
   }
 
   function handleSensorChange(key, value) {
@@ -138,9 +146,14 @@ function Detection({
     onDetect(photo?.file, payload)
   }
 
+  const photoSizeLabel = photo ? formatFileSize(photo.file.size) : ''
+  const isModelWarming =
+    backendHealth.checked &&
+    backendHealth.reachable &&
+    !backendHealth.image_model_loaded
+
   return (
     <main className="animate-page-enter mx-auto max-w-4xl px-4 py-8 sm:px-6 sm:py-12">
-
       <div className="border-b border-rule pb-6">
         <p className="font-mono text-xs font-medium uppercase tracking-widest text-accent">
           AGRISHIELD / DISEASE DETECTION
@@ -151,18 +164,14 @@ function Detection({
         </h1>
 
         <p className="mt-2.5 text-base text-ink-muted">
-          Take or upload a clear photograph of a tomato,
-          potato or corn leaf.
+          Take or upload a clear photograph of a tomato, potato or corn leaf.
         </p>
       </div>
 
       <section className="mt-8 rounded-lg border border-rule bg-card p-5 sm:p-8">
-
         <div className="grid gap-4 sm:grid-cols-2">
-
           {/* Phone Camera */}
           <label className="group flex cursor-pointer flex-col items-center justify-center rounded-md border border-dashed border-accent/60 bg-accent-soft/40 px-6 py-8 text-center transition-colors duration-200 hover:border-accent hover:bg-accent-soft/70 focus-within:ring-2 focus-within:ring-accent focus-within:ring-offset-2">
-
             <span className="mb-3 inline-flex h-12 w-12 items-center justify-center rounded border border-accent/30 bg-card text-accent transition-colors duration-200 group-hover:border-accent">
               <CameraIcon className="h-6 w-6" />
             </span>
@@ -184,12 +193,10 @@ function Detection({
               className="sr-only"
               aria-label="Take a leaf photograph"
             />
-
           </label>
 
           {/* Upload Existing Image */}
           <label className="group flex cursor-pointer flex-col items-center justify-center rounded-md border border-dashed border-rule-strong bg-paper px-6 py-8 text-center transition-colors duration-200 hover:border-ink hover:bg-paper-alt/70 focus-within:ring-2 focus-within:ring-accent focus-within:ring-offset-2">
-
             <span className="mb-3 inline-flex h-12 w-12 items-center justify-center rounded border border-rule bg-card text-ink transition-colors duration-200 group-hover:border-ink">
               <UploadIcon className="h-6 w-6" />
             </span>
@@ -210,9 +217,7 @@ function Detection({
               className="sr-only"
               aria-label="Upload a leaf photograph"
             />
-
           </label>
-
         </div>
 
         <p className="mt-4 text-center font-mono text-xs text-ink-faint">
@@ -232,9 +237,7 @@ function Detection({
         {/* Selected Image Preview */}
         {photo && (
           <figure className="mt-6 rounded-md border border-rule bg-paper p-4 sm:p-5">
-
             <div className="mb-3 flex items-center justify-between gap-3 border-b border-rule pb-3">
-
               <h2 className="font-serif text-base font-semibold text-ink">
                 Image Preview
               </h2>
@@ -247,7 +250,6 @@ function Detection({
               >
                 Remove
               </button>
-
             </div>
 
             <div className="relative overflow-hidden rounded border border-rule bg-card">
@@ -273,10 +275,12 @@ function Detection({
               )}
             </div>
 
-            <figcaption className="mt-3 break-all text-center font-mono text-xs text-ink-muted">
-              {photo.file.name}
+            <figcaption className="mt-3 flex flex-wrap items-center justify-center gap-x-2 gap-y-1 break-all text-center font-mono text-xs text-ink-muted">
+              <span>{photo.file.name}</span>
+              {photoSizeLabel && (
+                <span className="text-ink-faint">({photoSizeLabel})</span>
+              )}
             </figcaption>
-
           </figure>
         )}
 
@@ -285,8 +289,9 @@ function Detection({
           <button
             type="button"
             onClick={() => setShowSensors((prev) => !prev)}
+            disabled={isLoading}
             aria-expanded={showSensors}
-            className="flex w-full items-center justify-between gap-3 px-4 py-3 text-left text-sm font-medium text-ink transition-colors duration-150 hover:bg-paper-alt/60"
+            className="flex w-full items-center justify-between gap-3 px-4 py-3 text-left text-sm font-medium text-ink transition-colors duration-150 hover:bg-paper-alt/60 disabled:cursor-not-allowed disabled:opacity-60"
           >
             <span>Add field sensor readings</span>
             <span className="font-mono text-xs text-ink-muted">
@@ -350,15 +355,27 @@ function Detection({
 
         {/* Backend Error */}
         {error && (
-          <p
+          <div
             role="alert"
-            className="mt-5 rounded border border-disease/30 border-l-4 border-l-disease bg-disease-soft px-4 py-3 text-sm font-medium text-disease"
+            className="mt-5 flex items-center justify-between gap-3 rounded border border-disease/30 border-l-4 border-l-disease bg-disease-soft px-4 py-3 text-sm font-medium text-disease"
           >
-            {error}
-          </p>
+            <span>{error}</span>
+            {photo && !isLoading && (
+              <button
+                type="button"
+                onClick={handleDetectClick}
+                className="shrink-0 underline hover:text-ink"
+              >
+                Retry
+              </button>
+            )}
+          </div>
         )}
 
-        <div className="mt-6 space-y-3 border-t border-rule pt-6">
+        <div
+          aria-busy={isLoading}
+          className="mt-6 space-y-3 border-t border-rule pt-6"
+        >
           {/* Real AI Detection */}
           <div className="flex flex-col gap-2 sm:flex-row">
             <button
@@ -430,12 +447,11 @@ function Detection({
             </div>
           )}
 
-          {backendHealth.checked &&
-            backendHealth.reachable &&
-            !backendHealth.image_model_loaded && (
-              <p className="text-center text-xs font-medium text-caution">
-              </p>
-            )}
+          {isModelWarming && (
+            <p className="text-center text-xs font-medium text-caution">
+              Image model is warming up; the first detection may take longer.
+            </p>
+          )}
 
           {/* Sample Result */}
           <button
@@ -448,16 +464,14 @@ function Detection({
           </button>
 
           <p className="text-center text-xs text-ink-faint">
-            Sample results are for demonstration only.
-            They are not real AI predictions.
+            Sample results are for demonstration only. They are not real AI
+            predictions.
           </p>
         </div>
-
       </section>
 
       {/* Photography Guidelines */}
       <section className="mt-8 rounded-lg border border-rule bg-paper-alt/60 p-5 sm:p-6">
-
         <h2 className="font-serif text-lg font-semibold text-ink">
           Tips for Better Results
         </h2>
@@ -478,9 +492,7 @@ function Detection({
             </li>
           ))}
         </ul>
-
       </section>
-
     </main>
   )
 }

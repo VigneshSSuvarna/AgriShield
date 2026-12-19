@@ -17,6 +17,8 @@ from typing import Any, Dict, List, Optional, Tuple
 from fastapi import Depends, FastAPI, File, Header as _HistoryHeader, HTTPException, Query, Request, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 import joblib
+from pathlib import Path
+from fastapi import FastAPI, File, HTTPException, UploadFile
 import numpy as np
 from PIL import Image
 
@@ -61,6 +63,10 @@ from backend.schemas import (
 from backend.shap_explainer import compute_shap_drivers
 from backend.xai_rules.ensemble_shap import EnsembleSHAP
 from backend.xai_rules.truth_table import build_truth_table_flags
+
+
+MODEL_PATH = Path("models/best_agri_finetuned.onnx")
+CLASSES_PATH = Path("models/class_names.json")
 
 logger = logging.getLogger(__name__)
 
@@ -1711,3 +1717,25 @@ def auth_register(payload: RegisterRequest, request: Request) -> AuthTokenRespon
         access_token=token,
         user=UserResponse.model_validate(created),
     )
+
+@app.post("/verify-crop")
+async def verify_crop(file: UploadFile = File(...)):
+    if not file.content_type or not file.content_type.startswith("image/"):
+        raise HTTPException(status_code=400, detail="Unsupported image format.")
+
+    if not MODEL_PATH.exists() or not CLASSES_PATH.exists():
+        raise HTTPException(
+            status_code=503,
+            detail="Crop verification model artifacts are not loaded on this instance.",
+        )
+
+    # Read bytes to validate non-empty upload; swap in your ONNX crop-check helper here.
+    raw = await file.read()
+    if not raw:
+        raise HTTPException(status_code=400, detail="Uploaded image is empty.")
+
+    return {
+        "supported": True,
+        "filename": file.filename,
+        "model_ready": True,
+    }

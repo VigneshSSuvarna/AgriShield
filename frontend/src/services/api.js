@@ -10,6 +10,7 @@ const rawBaseUrl =
 export const API_BASE_URL = String(rawBaseUrl).trim().replace(/\/+$/, '')
 
 const REQUEST_TIMEOUT_MS = 90000
+const VERIFY_TIMEOUT_MS = 20000
 const HEALTH_TIMEOUT_MS = 20000
 const HEALTH_MAX_ATTEMPTS = 3
 const HEALTH_RETRY_DELAY_MS = 2000
@@ -35,13 +36,6 @@ function normalizePath(path, fallback) {
   if (!candidate) return fallback
   if (/^https?:\/\//i.test(candidate)) return candidate
   return candidate.startsWith('/') ? candidate : `/${candidate}`
-}
-
-function resolveUrl(pathOrUrl) {
-  if (/^https?:\/\//i.test(pathOrUrl)) {
-    return pathOrUrl
-  }
-  return `${API_BASE_URL}${pathOrUrl}`
 }
 
 function isAbortError(error) {
@@ -92,51 +86,56 @@ function formatApiError(error, defaultMessage) {
   if (isAbortError(error)) {
     const cancelErr = new Error('Detection cancelled.', { cause: error })
     cancelErr.isCanceled = true
+    cancelErr.code = 'CANCELED'
     return cancelErr
   }
 
   if (error?.response) {
     const status = error.response.status
     const detail = error.response.data?.detail
+
+    let message = defaultMessage
     if (typeof detail === 'string' && detail.trim()) {
-      return new Error(detail, { cause: error })
+      message = detail.trim()
+    } else if (Array.isArray(detail) && detail.length > 0 && detail[0]?.msg) {
+      message = detail[0].msg
+    } else if (status === 401) {
+      message = 'Please sign in to continue.'
+    } else if (status === 409) {
+      message = 'An account with this email already exists.'
+    } else if (status === 413) {
+      message = 'Image size must be less than 10 MB.'
+    } else if (status === 415) {
+      message = 'Please select a JPG or PNG image.'
+    } else if (status === 503) {
+      message = 'The prediction service is waking up or loading models.'
+    } else if (status >= 500) {
+      message = 'The prediction server encountered an error. Please try again.'
     }
-    if (Array.isArray(detail) && detail.length > 0 && detail[0]?.msg) {
-      return new Error(detail[0].msg, { cause: error })
-    }
-    if (status === 401) {
-      return new Error('Please sign in to continue.', { cause: error })
-    }
-    if (status === 409) {
-      return new Error('An account with this email already exists.', {
-        cause: error,
-      })
-    }
-    if (status === 413) {
-      return new Error('Image size must be less than 10 MB.', { cause: error })
-    }
-    if (status === 415) {
-      return new Error('Please select a JPG or PNG image.', { cause: error })
-    }
-    if (status >= 500) {
-      return new Error(
-        'The prediction server encountered an error. Please try again.',
-        { cause: error }
-      )
-    }
-    return new Error(defaultMessage, { cause: error })
+
+    const formatted = new Error(message, { cause: error })
+    formatted.status = status
+    formatted.code = status === 503 ? 'COLD_START' : 'HTTP_ERROR'
+    formatted.isColdStart = status === 503
+    return formatted
   }
 
   if (error?.code === 'ECONNABORTED') {
-    return new Error(
+    const timeoutErr = new Error(
       `Request timed out after ${REQUEST_TIMEOUT_MS / 1000} seconds. Please try again.`,
       { cause: error }
     )
+    timeoutErr.code = 'TIMEOUT'
+    timeoutErr.isTimeout = true
+    return timeoutErr
   }
 
-  return new Error('Unable to connect to the prediction server.', {
+  const netErr = new Error('Unable to connect to the prediction server.', {
     cause: error,
   })
+  netErr.code = 'NETWORK_ERROR'
+  netErr.isNetworkError = true
+  return netErr
 }
 
 export async function registerUser({ email, password, fullName }) {
@@ -161,7 +160,10 @@ export async function loginUser({ email, password }) {
     return response.data
   } catch (error) {
     if (error?.response?.status === 401) {
-      throw new Error('Incorrect email or password', { cause: error })
+      const err = new Error('Incorrect email or password', { cause: error })
+      err.status = 401
+      err.code = 'HTTP_ERROR'
+      throw err
     }
     throw formatApiError(error, 'Unable to sign in.')
   }
@@ -183,11 +185,15 @@ export async function fetchCurrentUser(explicitToken, { signal } = {}) {
 }
 
 export async function getDiagnosisHistory(limit = 20, offset = 0, { signal } = {}) {
-  const response = await apiClient.get('/history', {
-    params: { limit, offset },
-    signal,
-  })
-  return response.data
+  try {
+    const response = await apiClient.get('/history', {
+      params: { limit, offset },
+      signal,
+    })
+    return response.data
+  } catch (error) {
+    throw formatApiError(error, 'Unable to load diagnosis history.')
+  }
 }
 
 // Check backend health and loaded models (with retries for cold starts)
@@ -267,6 +273,34 @@ export async function checkBackendHealth(signal) {
   }
 }
 
+// Optional supported-crop pre-check; falls back cleanly if route is 404/405
+export async function verifySupportedCrop(imageFile, { signal } = {}) {
+  if (!imageFile) {
+    throw new Error('Please select a leaf photograph.')
+  }
+
+  const endpoint = normalizePath(
+    import.meta.env.VITE_VERIFY_CROP_ENDPOINT,
+    '/verify-crop'
+  )
+  const formData = new FormData()
+  formData.append('file', imageFile)
+
+  try {
+    const response = await apiClient.post(endpoint, formData, {
+      signal,
+      timeout: VERIFY_TIMEOUT_MS,
+    })
+    return response.data
+  } catch (error) {
+    const status = error?.response?.status
+    if (status === 404 || status === 405) {
+      return { supported: true, skipped: true }
+    }
+    throw formatApiError(error, 'Supported-crop verification is unavailable.')
+  }
+}
+
 // Send a leaf photograph to the backend (/diagnose-image)
 export async function predictLeafDisease(imageFile, { signal } = {}) {
   if (!imageFile) {
@@ -277,12 +311,11 @@ export async function predictLeafDisease(imageFile, { signal } = {}) {
     import.meta.env.VITE_PREDICT_ENDPOINT,
     '/diagnose-image'
   )
-  const url = resolveUrl(endpoint)
   const formData = new FormData()
   formData.append('file', imageFile)
 
   try {
-    const response = await apiClient.post(url, formData, {
+    const response = await apiClient.post(endpoint, formData, {
       signal,
     })
     return response.data
@@ -294,13 +327,9 @@ export async function predictLeafDisease(imageFile, { signal } = {}) {
 // Send optional field sensor readings to /diagnose
 export async function predictSensorDiagnosis(sensorPayload, { signal } = {}) {
   try {
-    const response = await apiClient.post(
-      '/diagnose',
-      sensorPayload,
-      {
-        signal,
-      }
-    )
+    const response = await apiClient.post('/diagnose', sensorPayload, {
+      signal,
+    })
     return response.data
   } catch (error) {
     throw formatApiError(
@@ -311,16 +340,29 @@ export async function predictSensorDiagnosis(sensorPayload, { signal } = {}) {
 }
 
 // Protected server-side History deletion. Key is entered on demand; never store it in Vite env.
-export async function deleteDiagnosisHistoryItem(id, adminKey) {
-  const response = await apiClient.delete(`/history/${encodeURIComponent(id)}`, {
-    headers: { 'X-History-Admin-Key': adminKey },
-  })
-  return response.data
+export async function deleteDiagnosisHistoryItem(id, adminKey, { signal } = {}) {
+  try {
+    const response = await apiClient.delete(
+      `/history/${encodeURIComponent(id)}`,
+      {
+        headers: { 'X-History-Admin-Key': adminKey },
+        signal,
+      }
+    )
+    return response.data
+  } catch (error) {
+    throw formatApiError(error, 'Unable to delete history entry.')
+  }
 }
 
-export async function clearDiagnosisHistory(adminKey) {
-  const response = await apiClient.delete('/history', {
-    headers: { 'X-History-Admin-Key': adminKey },
-  })
-  return response.data
+export async function clearDiagnosisHistory(adminKey, { signal } = {}) {
+  try {
+    const response = await apiClient.delete('/history', {
+      headers: { 'X-History-Admin-Key': adminKey },
+      signal,
+    })
+    return response.data
+  } catch (error) {
+    throw formatApiError(error, 'Unable to clear diagnosis history.')
+  }
 }
